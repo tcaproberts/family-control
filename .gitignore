@@ -1,0 +1,9 @@
+.DS_Store
+*.p8
+*.mobileprovision
+.tokens
+.dev.vars
+node_modules/
+.wrangler/
+ios/FamilyControl.xcodeproj/
+ios/build/
