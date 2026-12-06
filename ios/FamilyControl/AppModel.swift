@@ -49,7 +49,8 @@ final class AppModel: ObservableObject {
             try Schedules.startBedtime(state)
             lastError = nil
         } catch {
-            lastError = error.localizedDescription
+            let ns = error as NSError
+            lastError = "\(error.localizedDescription) (\(ns.domain) \(ns.code))"
         }
         authStatus = AuthorizationCenter.shared.authorizationStatus
     }
