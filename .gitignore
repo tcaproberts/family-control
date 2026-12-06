@@ -7,3 +7,6 @@ node_modules/
 .wrangler/
 ios/FamilyControl.xcodeproj/
 ios/build/
+server/node_modules/
+server/.wrangler/
+server/.dev.vars

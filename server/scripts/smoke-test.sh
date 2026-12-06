@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# End-to-end check against a local `wrangler dev` (default http://localhost:8799).
+set -euo pipefail
+B=${1:-http://localhost:8799}
+SETUP=${SETUP_TOKEN:-local-setup-token-1234567890}
+j() { python3 -c "import json,sys; print(json.load(sys.stdin)$1)"; }
+req() { local m=$1 p=$2 t=$3; shift 3; curl -sS -X "$m" "$B$p" -H "authorization: Bearer $t" -H 'content-type: application/json' "$@"; }
+
+echo "1. parent pairing"
+CODE=$(req POST /api/setup/parent-code "$SETUP" -d '{"name":"Chris"}' | j "['code']")
+PARENT=$(curl -sS -X POST $B/api/pair -H 'content-type: application/json' -d "{\"code\":\"${CODE,,}\"}" | j "['token']")
+req GET /api/me "$PARENT"; echo
+
+echo "2. kid + chores"
+KID=$(req POST /api/kids "$PARENT" -d '{"name":"Test Kid"}' | j "['kid']['id']")
+req POST /api/kids/$KID/chores "$PARENT" -d '{"title":"Make bed","needsPhoto":true}' >/dev/null
+req POST /api/kids/$KID/chores "$PARENT" -d '{"title":"Read 20 minutes"}' | j "['chores']"
+req PUT /api/settings "$PARENT" -d '{"photoProof":true,"aiMode":"backup","aiWaitMinutes":15}'; echo
+
+echo "3. kid device pairing"
+KCODE=$(req POST /api/pair-codes "$PARENT" -d "{\"role\":\"kid\",\"kidId\":\"$KID\"}" | j "['code']")
+KIDT=$(curl -sS -X POST $B/api/pair -H 'content-type: application/json' -d "{\"code\":\"$KCODE\",\"deviceName\":\"Test iPad\"}" | j "['token']")
+echo "   reused code -> $(curl -sS -X POST $B/api/pair -H 'content-type: application/json' -d "{\"code\":\"$KCODE\"}")"
+STATE=$(req GET /api/kid/state "$KIDT")
+C1=$(echo "$STATE" | j "['chores'][0]['id']"); C2=$(echo "$STATE" | j "['chores'][1]['id']")
+
+echo "4. submit without photo is refused"
+req POST /api/kid/submit "$KIDT" -d "{\"items\":[{\"choreId\":\"$C1\"},{\"choreId\":\"$C2\"}]}"; echo
+
+echo "5. photo upload + submit"
+IMG=$(mktemp --suffix=.jpg); magick -size 640x480 plasma: "$IMG"
+KEY=$(curl -sS -X POST $B/api/kid/photo -H "authorization: Bearer $KIDT" -H 'content-type: image/jpeg' --data-binary @"$IMG" | j "['key']")
+SUB=$(req POST /api/kid/submit "$KIDT" -d "{\"items\":[{\"choreId\":\"$C1\",\"photoKey\":\"$KEY\"},{\"choreId\":\"$C2\"}]}" | j "['submissionId']")
+echo "   kid sees: $(req GET /api/kid/state "$KIDT" | j "['submission']['status']")"
+echo "   parent photo fetch: $(curl -sS -o /dev/null -w '%{http_code} %{content_type}' $B/api/photos/$KEY -H "authorization: Bearer $PARENT")"
+echo "   kid cannot reach parent API: $(req GET /api/family "$KIDT")"
+
+echo "6. parent sends back, then kid resubmits the SAME photo bytes (duplicate flagged), parent approves"
+req POST /api/submissions/$SUB/decide "$PARENT" -d '{"decision":"send_back","note":"Pillows on the floor"}' | j "['submission']['status']"
+KEY2=$(curl -sS -X POST $B/api/kid/photo -H "authorization: Bearer $KIDT" -H 'content-type: image/jpeg' --data-binary @"$IMG" | j "['key']")
+SUB2=$(req POST /api/kid/submit "$KIDT" -d "{\"items\":[{\"choreId\":\"$C1\",\"photoKey\":\"$KEY2\"},{\"choreId\":\"$C2\"}]}" | j "['submissionId']")
+req GET /api/kid/state "$KIDT" | j "['submission']['items'][0]"
+req POST /api/submissions/$SUB2/decide "$PARENT" -d '{"decision":"approve"}' | j "['approved'], d['approvedBy']" 2>/dev/null || req GET /api/kid/state "$KIDT" | j "['approved']"
+echo "   double-decide -> $(req POST /api/submissions/$SUB2/decide "$PARENT" -d '{"decision":"approve"}')"
+
+echo "7. pause and resume"
+req POST /api/pause "$PARENT" -d '{"minutes":30}' >/dev/null
+echo "   paused: $(req GET /api/kid/state "$KIDT" | j "['pause']")"
+req POST /api/pause "$PARENT" -d '{}' >/dev/null
+echo "   indefinite: $(req GET /api/kid/state "$KIDT" | j "['pause']")"
+req POST /api/resume "$PARENT" -d '{}' >/dev/null
+echo "   resumed: $(req GET /api/kid/state "$KIDT" | j "['pause']")"
+
+echo "8. bad token -> $(req GET /api/me not-a-real-token-xxxxxxxxxxxx)"
+rm -f "$IMG"
+echo "ALL STEPS RAN"

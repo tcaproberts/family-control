@@ -11,28 +11,21 @@ enum LockReason: String, Codable {
     case bedtime, paused, choresDue
 }
 
-struct Chore: Codable, Identifiable, Equatable {
-    var id = UUID()
-    var title: String
-    var done = false
-}
-
+/// What the kid's device knows. The server is the source of truth for approval and pause;
+/// the Monitor extension sets bedtime on schedule, even with no network.
 struct FamilyState: Codable, Equatable {
-    var chores: [Chore] = FamilyState.defaultChores
-    var approved = false          // a parent approved today's chores
-    var requestPending = false    // the kid asked for approval
-    var pausedUntil: Date?        // "pause all screens" for a set time
+    var approved = false
+    var pausedUntil: Date?
     var pausedIndefinitely = false
-    var inBedtime = false         // set by the Monitor extension
+    var inBedtime = false
     var bedtimeStart = DateComponents(hour: 20, minute: 30)
     var bedtimeEnd = DateComponents(hour: 6, minute: 30)
     var lastReset = Date.distantPast
 
-    static let defaultChores = [
-        Chore(title: "Make bed"),
-        Chore(title: "Tidy room"),
-        Chore(title: "Homework done"),
-    ]
+    // The kid's checklist for today (local until sent).
+    var date = ""
+    var doneIds: [String] = []
+    var photoKeys: [String: String] = [:]
 
     /// nil means unlocked.
     func lockReason(now: Date = .now) -> LockReason? {
@@ -43,19 +36,23 @@ struct FamilyState: Codable, Equatable {
         return nil
     }
 
-    var allChoresDone: Bool { !chores.isEmpty && chores.allSatisfy(\.done) }
-
     /// Each morning the device starts locked until chores are approved.
     mutating func startNewDay(now: Date = .now) {
-        for i in chores.indices { chores[i].done = false }
         approved = false
-        requestPending = false
+        doneIds = []
+        photoKeys = [:]
         lastReset = now
     }
 
     /// Safety net if the Monitor extension did not run overnight.
     mutating func resetIfNewDay(now: Date = .now) {
         if !Calendar.current.isDate(lastReset, inSameDayAs: now) { startNewDay(now: now) }
+    }
+
+    static func components(_ hhmm: String) -> DateComponents? {
+        let p = hhmm.split(separator: ":").compactMap { Int($0) }
+        guard p.count == 2 else { return nil }
+        return DateComponents(hour: p[0], minute: p[1])
     }
 }
 

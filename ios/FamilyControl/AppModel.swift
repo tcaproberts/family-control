@@ -1,44 +1,146 @@
 import CryptoKit
 import FamilyControls
 import Foundation
+import UIKit
 import UserNotifications
+
+enum DeviceRole: String { case parent, kid }
 
 @MainActor
 final class AppModel: ObservableObject {
+    static let shared = AppModel()
+
+    // Who this device is.
+    @Published private(set) var role: DeviceRole? = AppGroup.defaults.string(forKey: "role").flatMap(DeviceRole.init)
+    @Published private(set) var deviceName: String = AppGroup.defaults.string(forKey: "deviceName") ?? ""
+
+    // Parent phone.
+    @Published var family: FamilyResponse?
+
+    // Kid device.
+    @Published var kidState: KidStateResponse?
     @Published var state: FamilyState {
         didSet {
             guard state != oldValue else { return }
             StateStore.save(state)
-            Shields.apply(state)
+            if role == .kid { Shields.apply(state) }
         }
     }
     @Published var selection: FamilyActivitySelection {
         didSet {
             Shields.saveSelection(selection)
-            Shields.apply(state)
+            if role == .kid { Shields.apply(state) }
         }
     }
     @Published var authStatus: AuthorizationStatus = AuthorizationCenter.shared.authorizationStatus
-    @Published var lastError: String?
+    @Published var uploading: Set<String> = []
 
-    init() {
+    @Published var lastError: String?
+    @Published var busy = false
+
+    private init() {
         var s = StateStore.load()
         s.resetIfNewDay()
         state = s
         selection = Shields.loadSelection()
         StateStore.save(s)
-        Shields.apply(s)
+        if role == .kid { Shields.apply(s) }
     }
 
-    /// Re-read state the Monitor extension may have changed while the app was closed.
-    func refresh() {
-        var s = StateStore.load()
-        s.resetIfNewDay()
-        state = s
+    // MARK: Pairing
+
+    func pair(code: String, as wanted: DeviceRole) async -> Bool {
+        busy = true
+        defer { busy = false }
+        do {
+            API.shared.token = nil
+            let r: PairResponse = try await API.shared.send("POST", "/api/pair",
+                ["code": code, "deviceName": UIDevice.current.name])
+            guard r.role == wanted.rawValue else {
+                lastError = wanted == .kid ? "That's a parent code. Make a kid code in the parent app." : "That's a kid code. Use a parent code here."
+                return false
+            }
+            API.shared.token = r.token
+            role = wanted
+            deviceName = r.kid?.name ?? r.name
+            AppGroup.defaults.set(wanted.rawValue, forKey: "role")
+            AppGroup.defaults.set(deviceName, forKey: "deviceName")
+            lastError = nil
+            registerForPush()
+            await refresh()
+            return true
+        } catch {
+            lastError = error.localizedDescription
+            return false
+        }
+    }
+
+    func unpair() async {
+        _ = try? await API.shared.send("DELETE", "/api/device", as: OK.self)
+        API.shared.token = nil
+        AppGroup.defaults.removeObject(forKey: "role")
+        role = nil
+        family = nil
+        kidState = nil
+        if authStatus == .approved {
+            Shields.store.clearAllSettings()
+        }
+    }
+
+    // MARK: Refresh
+
+    func refresh() async {
         authStatus = AuthorizationCenter.shared.authorizationStatus
+        switch role {
+        case .parent:
+            do {
+                family = try await API.shared.send("GET", "/api/family")
+                lastError = nil
+            } catch { lastError = error.localizedDescription }
+        case .kid:
+            var s = StateStore.load()   // the Monitor extension may have changed it
+            s.resetIfNewDay()
+            do {
+                let k: KidStateResponse = try await API.shared.send("GET", "/api/kid/state")
+                kidState = k
+                apply(k, to: &s)
+                lastError = nil
+            } catch { lastError = error.localizedDescription }
+            state = s
+        case nil:
+            break
+        }
     }
 
-    // MARK: Setup
+    private func apply(_ k: KidStateResponse, to s: inout FamilyState) {
+        if s.date != k.date {
+            s.date = k.date
+            s.doneIds = []
+            s.photoKeys = [:]
+        }
+        s.approved = k.approved
+        let oldUntil = s.pausedUntil
+        s.pausedIndefinitely = k.pause.indefinite
+        s.pausedUntil = k.pause.untilDate
+        if let until = s.pausedUntil, until != oldUntil {
+            try? Schedules.startPause(until: until)
+        } else if s.pausedUntil == nil {
+            Schedules.stopPause()
+        }
+        if let a = k.kid.bedtimeStart.flatMap(FamilyState.components),
+           let b = k.kid.bedtimeEnd.flatMap(FamilyState.components),
+           a != s.bedtimeStart || b != s.bedtimeEnd {
+            s.bedtimeStart = a
+            s.bedtimeEnd = b
+            if authStatus == .approved { try? Schedules.startBedtime(s) }
+        }
+        // A sent-back request clears the photos that need retaking.
+        if let sub = k.submission, sub.status == "sent_back" {
+            for item in sub.items where item.duplicate == true { s.photoKeys[item.choreId] = nil }
+        }
+    }
+
+    // MARK: Kid device
 
     /// `.child` needs a child account in Family Sharing; a parent approves on the kid's device.
     /// `.individual` is for testing on an adult's own device.
@@ -53,75 +155,162 @@ final class AppModel: ObservableObject {
             lastError = "\(error.localizedDescription) (\(ns.domain) \(ns.code))"
         }
         authStatus = AuthorizationCenter.shared.authorizationStatus
+        if role == .kid { Shields.apply(state) }
     }
 
-    // MARK: Kid actions
+    func isDone(_ chore: ChoreDTO) -> Bool { state.doneIds.contains(chore.id) }
 
-    func toggle(_ chore: Chore) {
-        guard let i = state.chores.firstIndex(where: { $0.id == chore.id }) else { return }
-        state.chores[i].done.toggle()
-        if !state.allChoresDone { state.requestPending = false }
-    }
-
-    func askForApproval() { state.requestPending = true }
-
-    // MARK: Parent actions
-
-    func approve() {
-        state.approved = true
-        state.requestPending = false
-    }
-
-    func sendBack() {
-        state.approved = false
-        state.requestPending = false
-    }
-
-    func pause(minutes: Int?) {
-        do {
-            if let minutes {
-                try Schedules.startPause(minutes: minutes)
-                state.pausedUntil = Date.now.addingTimeInterval(TimeInterval(max(minutes, 15) * 60))
-                state.pausedIndefinitely = false
-            } else {
-                Schedules.stopPause()
-                state.pausedUntil = nil
-                state.pausedIndefinitely = true
-            }
-            lastError = nil
-        } catch {
-            lastError = error.localizedDescription
+    func toggle(_ chore: ChoreDTO) {
+        if let i = state.doneIds.firstIndex(of: chore.id) {
+            state.doneIds.remove(at: i)
+        } else {
+            state.doneIds.append(chore.id)
         }
     }
 
-    func resume() {
-        Schedules.stopPause()
-        state.pausedUntil = nil
-        state.pausedIndefinitely = false
-    }
+    func photoNeeded(_ chore: ChoreDTO) -> Bool { (kidState?.settings.photoProof ?? false) && chore.needsPhoto }
 
-    func lockNow() { state.startNewDay() }
-
-    func addChore(_ title: String) {
-        let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty else { return }
-        state.chores.append(Chore(title: t))
-    }
-
-    func deleteChores(at offsets: IndexSet) { state.chores.remove(atOffsets: offsets) }
-
-    func saveBedtime(start: DateComponents, end: DateComponents) {
-        state.bedtimeStart = start
-        state.bedtimeEnd = end
+    func attachPhoto(_ image: UIImage, to chore: ChoreDTO) async {
+        guard let jpeg = image.resizedJPEG(maxSide: 1280, quality: 0.6) else { return }
+        uploading.insert(chore.id)
+        defer { uploading.remove(chore.id) }
         do {
-            try Schedules.startBedtime(state)
+            let key = try await API.shared.uploadPhoto(jpeg)
+            state.photoKeys[chore.id] = key
+            if !state.doneIds.contains(chore.id) { state.doneIds.append(chore.id) }
             lastError = nil
+        } catch { lastError = error.localizedDescription }
+    }
+
+    var readyToSend: Bool {
+        guard let chores = kidState?.chores, !chores.isEmpty else { return false }
+        return chores.allSatisfy { isDone($0) && (!photoNeeded($0) || state.photoKeys[$0.id] != nil) }
+    }
+
+    func submit() async {
+        guard let chores = kidState?.chores else { return }
+        busy = true
+        defer { busy = false }
+        let items: [[String: Any]] = chores.map { c in
+            var d: [String: Any] = ["choreId": c.id]
+            if let k = state.photoKeys[c.id] { d["photoKey"] = k }
+            return d
+        }
+        do {
+            let _: OK = try await API.shared.send("POST", "/api/kid/submit", ["items": items])
+            lastError = nil
+        } catch { lastError = error.localizedDescription }
+        await refresh()
+    }
+
+    // MARK: Parent phone
+
+    private func parentCall(_ method: String, _ path: String, _ body: [String: Any]? = nil) async {
+        busy = true
+        defer { busy = false }
+        do {
+            let _: OK = try await API.shared.send(method, path, body)
+            lastError = nil
+        } catch { lastError = error.localizedDescription }
+        await refresh()
+    }
+
+    func decide(_ sub: Submission, approve: Bool, note: String? = nil) async {
+        var b: [String: Any] = ["decision": approve ? "approve" : "send_back"]
+        if let note, !note.isEmpty { b["note"] = note }
+        await parentCall("POST", "/api/submissions/\(sub.id)/decide", b)
+    }
+
+    func overrule(_ sub: Submission, approve: Bool, note: String? = nil) async {
+        var b: [String: Any] = ["decision": approve ? "approve" : "send_back"]
+        if let note, !note.isEmpty { b["note"] = note }
+        await parentCall("POST", "/api/submissions/\(sub.id)/overrule", b)
+    }
+
+    func setLocked(_ kid: KidInfo, locked: Bool) async {
+        await parentCall("POST", "/api/kids/\(kid.id)/\(locked ? "lock" : "unlock")")
+    }
+
+    /// minutes = nil pauses until resumed. kidId = nil means everyone.
+    func pause(minutes: Int?, kidId: String? = nil) async {
+        var b: [String: Any] = [:]
+        if let minutes { b["minutes"] = minutes }
+        if let kidId { b["kidId"] = kidId }
+        await parentCall("POST", "/api/pause", b)
+    }
+
+    func resume(kidId: String? = nil) async {
+        await parentCall("POST", "/api/resume", kidId.map { ["kidId": $0] } ?? [:])
+    }
+
+    var anyPaused: Bool { family?.kids.contains { $0.pause.isActive } ?? false }
+
+    func addKid(_ name: String) async { await parentCall("POST", "/api/kids", ["name": name]) }
+
+    func addChore(kidId: String, title: String, needsPhoto: Bool) async {
+        await parentCall("POST", "/api/kids/\(kidId)/chores", ["title": title, "needsPhoto": needsPhoto])
+    }
+
+    func setNeedsPhoto(_ chore: ChoreDTO, _ on: Bool) async {
+        await parentCall("PATCH", "/api/chores/\(chore.id)", ["needsPhoto": on])
+    }
+
+    func deleteChore(_ chore: ChoreDTO) async { await parentCall("DELETE", "/api/chores/\(chore.id)") }
+
+    func setBedtime(kidId: String, start: String, end: String) async {
+        await parentCall("PATCH", "/api/kids/\(kidId)", ["bedtimeStart": start, "bedtimeEnd": end])
+    }
+
+    func saveSettings(_ s: Settings) async {
+        await parentCall("PUT", "/api/settings",
+                         ["photoProof": s.photoProof, "aiMode": s.aiMode, "aiWaitMinutes": s.aiWaitMinutes])
+    }
+
+    func makeCode(kidId: String?, parentName: String? = nil) async -> CodeResponse? {
+        do {
+            let body: [String: Any] = kidId.map { ["role": "kid", "kidId": $0] } ?? ["role": "parent", "name": parentName ?? "Parent"]
+            return try await API.shared.send("POST", "/api/pair-codes", body)
         } catch {
             lastError = error.localizedDescription
+            return nil
         }
     }
 
-    // MARK: Parent PIN (local only; the server-side parent approval comes later)
+    var pendingRequests: [(KidView, Submission)] {
+        (family?.kids ?? []).compactMap { k in
+            guard let s = k.submission, s.status == "pending" else { return nil }
+            return (k, s)
+        }
+    }
+
+    // MARK: Push
+
+    func registerForPush() {
+        Task {
+            let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) ?? false
+            if granted { UIApplication.shared.registerForRemoteNotifications() }
+        }
+    }
+
+    func savePushToken(_ token: Data) async {
+        guard role != nil else { return }
+        let hex = token.map { String(format: "%02x", $0) }.joined()
+        _ = try? await API.shared.send("PUT", "/api/device/push", ["apnsToken": hex, "env": Self.apnsEnvironment], as: OK.self)
+    }
+
+    /// Development builds carry a provisioning profile with aps-environment "development";
+    /// TestFlight and App Store builds have no embedded profile.
+    static var apnsEnvironment: String {
+        guard let path = Bundle.main.path(forResource: "embedded", ofType: "mobileprovision"),
+              let data = FileManager.default.contents(atPath: path),
+              let text = String(data: data, encoding: .isoLatin1)
+        else { return "production" }
+        if let r = text.range(of: "<key>aps-environment</key>"),
+           text[r.upperBound...].prefix(80).contains("production") { return "production" }
+        return "sandbox"
+    }
+
+    // MARK: Kid-device settings PIN (local)
 
     private let pinKey = "parentPinHash"
     var hasPin: Bool { AppGroup.defaults.string(forKey: pinKey) != nil }
@@ -132,4 +321,15 @@ final class AppModel: ObservableObject {
 
     func setPin(_ pin: String) { AppGroup.defaults.set(hash(pin), forKey: pinKey) }
     func checkPin(_ pin: String) -> Bool { AppGroup.defaults.string(forKey: pinKey) == hash(pin) }
+}
+
+extension UIImage {
+    func resizedJPEG(maxSide: CGFloat, quality: CGFloat) -> Data? {
+        let scale = min(1, maxSide / max(size.width, size.height))
+        let target = CGSize(width: (size.width * scale).rounded(), height: (size.height * scale).rounded())
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        let img = UIGraphicsImageRenderer(size: target, format: format).image { _ in draw(in: CGRect(origin: .zero, size: target)) }
+        return img.jpegData(compressionQuality: quality)
+    }
 }
