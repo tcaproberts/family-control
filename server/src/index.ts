@@ -5,7 +5,7 @@ import { reviewPhoto, type PhotoVerdict } from "./gemini";
 
 export interface Env {
   DB: D1Database;
-  PHOTOS: R2Bucket;
+  PHOTOS: KVNamespace; // JPEG bytes, each expires on its own after PHOTO_KEEP_DAYS
   TZ: string;
   APNS_TOPIC: string;
   GEMINI_MODEL: string;
@@ -218,12 +218,12 @@ async function aiReview(env: Env, sub: SubRow) {
       results.push({ choreId: item.choreId, title: item.title, verdict: "not_done", reason: "This is the same photo as an earlier day." });
       continue;
     }
-    const obj = await env.PHOTOS.get(item.photoKey!);
-    if (!obj) {
+    const buf = await env.PHOTOS.get(item.photoKey!, "arrayBuffer");
+    if (!buf) {
       results.push({ choreId: item.choreId, title: item.title, verdict: "unsure", reason: "Photo missing." });
       continue;
     }
-    const v = await reviewPhoto(env, item.title, new Uint8Array(await obj.arrayBuffer()));
+    const v = await reviewPhoto(env, item.title, new Uint8Array(buf));
     results.push({ choreId: item.choreId, title: item.title, ...v });
   }
   await env.DB.prepare("UPDATE submissions SET ai_checked = 1, ai_result = ? WHERE id = ?")
@@ -306,9 +306,9 @@ async function handle(req: Request, env: Env, ctx: ExecutionContext): Promise<Re
     const key = photoMatch[1];
     const meta = await env.DB.prepare("SELECT kid_id FROM photos WHERE key = ?").bind(key).first<{ kid_id: string }>();
     if (!meta || (dev.role === "kid" && meta.kid_id !== dev.kidId)) return fail(404, "not found");
-    const obj = await env.PHOTOS.get(key);
-    if (!obj) return fail(404, "not found");
-    return new Response(obj.body, { headers: { "content-type": "image/jpeg", "cache-control": "private, max-age=86400" } });
+    const buf = await env.PHOTOS.get(key, "arrayBuffer");
+    if (!buf) return fail(404, "not found");
+    return new Response(buf, { headers: { "content-type": "image/jpeg", "cache-control": "private, max-age=86400" } });
   }
 
   if (dev.role === "kid") return kidRoutes(req, env, ctx, dev, path, m);
@@ -338,7 +338,7 @@ async function kidRoutes(req: Request, env: Env, ctx: ExecutionContext, dev: Dev
     if (bytes.length < 1000 || bytes.length > PHOTO_MAX_BYTES) return fail(413, "photo too large or empty");
     if (bytes[0] !== 0xff || bytes[1] !== 0xd8) return fail(415, "not a JPEG");
     const key = `${randomId(18)}.jpg`;
-    await env.PHOTOS.put(key, bytes, { httpMetadata: { contentType: "image/jpeg" } });
+    await env.PHOTOS.put(key, bytes, { expirationTtl: PHOTO_KEEP_DAYS * 86_400 });
     await env.DB.prepare("INSERT INTO photos (key, kid_id, sha256, created_at) VALUES (?, ?, ?, ?)")
       .bind(key, kidId, await sha256Hex(bytes), nowIso()).run();
     return json({ key });
@@ -536,14 +536,10 @@ async function scheduled(env: Env) {
     for (const s of due.results) await aiReview(env, s);
   }
 
-  // Once an hour (minute 7): delete photos older than a week, and expired pairing codes.
+  // Once an hour (minute 7): forget photos older than a week (KV already expired them), and expired pairing codes.
   if (new Date().getUTCMinutes() === 7) {
     const cutoff = new Date(Date.now() - PHOTO_KEEP_DAYS * 86_400_000).toISOString();
-    const old = await env.DB.prepare("SELECT key FROM photos WHERE created_at < ? LIMIT 500").bind(cutoff).all<{ key: string }>();
-    if (old.results.length) {
-      await env.PHOTOS.delete(old.results.map((r) => r.key));
-      await env.DB.prepare("DELETE FROM photos WHERE created_at < ?").bind(cutoff).run();
-    }
+    await env.DB.prepare("DELETE FROM photos WHERE created_at < ?").bind(cutoff).run();
     await env.DB.prepare("DELETE FROM pair_codes WHERE expires_at < ?").bind(nowIso()).run();
   }
 }

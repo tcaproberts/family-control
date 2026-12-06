@@ -4,9 +4,9 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-11-01",
   "d1_databases": [
-    { "binding": "DB", "database_name": "family-control", "database_id": "REPLACE_AFTER_CREATE", "migrations_dir": "migrations" }
+    { "binding": "DB", "database_name": "family-control", "database_id": "adc05bc5-6a68-441d-a7f0-8d70ce301d8f", "migrations_dir": "migrations" }
   ],
-  "r2_buckets": [{ "binding": "PHOTOS", "bucket_name": "family-control-photos" }],
+  "kv_namespaces": [{ "binding": "PHOTOS", "id": "f9e448dce64a4724952e3d72007ed840" }],
   "triggers": { "crons": ["* * * * *"] },
   "routes": [{ "pattern": "family.sugarwatch.net", "custom_domain": true }],
   "vars": {
