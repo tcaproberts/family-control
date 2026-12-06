@@ -21,6 +21,7 @@ struct FamilyState: Codable, Equatable {
     var bedtimeStart = DateComponents(hour: 20, minute: 30)
     var bedtimeEnd = DateComponents(hour: 6, minute: 30)
     var lastReset = Date.distantPast
+    var reminders: [String] = []   // shown at the bedtime warning and again at lights out
 
     // The kid's checklist for today (local until sent).
     var date = ""
@@ -60,10 +61,10 @@ enum StateStore {
     private static let key = "familyState"
 
     static func load() -> FamilyState {
-        guard let data = AppGroup.defaults.data(forKey: key),
-              let state = try? JSONDecoder().decode(FamilyState.self, from: data)
-        else { return FamilyState() }
-        return state
+        guard let data = AppGroup.defaults.data(forKey: key) else { return FamilyState() }
+        if let state = try? JSONDecoder().decode(FamilyState.self, from: data) { return state }
+        // Older saved state without newer fields: start fresh rather than crash.
+        return FamilyState()
     }
 
     static func save(_ state: FamilyState) {

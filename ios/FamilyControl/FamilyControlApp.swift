@@ -14,6 +14,7 @@ struct FamilyControlApp: App {
                 .environmentObject(model)
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active { Task { await model.refresh() } }
+                    if phase == .background { model.faceIDUnlocked = false }
                 }
         }
     }

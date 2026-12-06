@@ -164,14 +164,21 @@ struct KidDeviceSettings: View {
         NavigationStack {
             Form {
                 Section {
-                    Button("Choose apps to lock") { showPicker = true }
+                    Picker("When locked", selection: $model.lockMode) {
+                        Text("Block chosen apps").tag(LockMode.blockChosen)
+                        Text("Allow only chosen").tag(LockMode.allowOnlyChosen)
+                    }
+                    .pickerStyle(.segmented)
+                    Button(model.lockMode == .blockChosen ? "Choose apps to block" : "Choose apps to allow") { showPicker = true }
                     let s = model.selection
                     Text("\(s.applicationTokens.count) apps, \(s.categoryTokens.count) categories, \(s.webDomainTokens.count) websites")
                         .foregroundStyle(.secondary)
                 } header: {
                     Text("What gets locked on this device")
                 } footer: {
-                    Text("Leave Phone, Messages, school apps, and medical apps (like Loop or Dexcom) unchecked. Approvals, pauses, chores, and bedtime are set from a parent's phone.")
+                    Text(model.lockMode == .blockChosen
+                         ? "Only the apps you pick are locked. Leave Messages, school apps, and medical apps (like Loop or Dexcom) unchecked."
+                         : "Everything is locked except the apps you pick. Pick Loop, Dexcom, Messages, and any others to keep open. Phone, Settings, and emergency calls always work.")
                 }
                 Section {
                     Button("Unpair this device", role: .destructive) { confirmUnpair = true }

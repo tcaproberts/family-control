@@ -109,7 +109,7 @@ async function readSettings(env: Env): Promise<Settings> {
 
 /* ---------- reads ---------- */
 
-interface KidRow { id: string; name: string; bedtime_start: string; bedtime_end: string; pause_until: string | null; pause_indefinite: number }
+interface KidRow { id: string; name: string; bedtime_start: string; bedtime_end: string; reminders: string; pause_until: string | null; pause_indefinite: number }
 interface ChoreRow { id: string; kid_id: string; title: string; needs_photo: number; sort: number }
 interface SubRow {
   id: string; kid_id: string; date: string; items: string; status: string; note: string | null;
@@ -140,7 +140,7 @@ async function kidView(env: Env, kidId: string) {
   const d = day.results[0] as { approved: number; decided_by: string | null } | undefined;
   const s = sub.results[0] as SubRow | undefined;
   return {
-    kid: { id: kid.id, name: kid.name, bedtimeStart: kid.bedtime_start, bedtimeEnd: kid.bedtime_end },
+    kid: { id: kid.id, name: kid.name, bedtimeStart: kid.bedtime_start, bedtimeEnd: kid.bedtime_end, reminders: JSON.parse(kid.reminders || "[]") as string[] },
     date,
     chores: (chores.results as ChoreRow[]).map(choreOut),
     approved: !!d?.approved,
@@ -452,6 +452,10 @@ async function parentRoutes(req: Request, env: Env, ctx: ExecutionContext, dev: 
     if (typeof b.name === "string" && str(b.name, 40)) await env.DB.prepare("UPDATE kids SET name = ? WHERE id = ?").bind(str(b.name, 40), mm[1]).run();
     if (typeof b.bedtimeStart === "string" && HHMM.test(b.bedtimeStart)) await env.DB.prepare("UPDATE kids SET bedtime_start = ? WHERE id = ?").bind(b.bedtimeStart, mm[1]).run();
     if (typeof b.bedtimeEnd === "string" && HHMM.test(b.bedtimeEnd)) await env.DB.prepare("UPDATE kids SET bedtime_end = ? WHERE id = ?").bind(b.bedtimeEnd, mm[1]).run();
+    if (Array.isArray(b.reminders)) {
+      const list = b.reminders.map((r) => str(r, 80)).filter(Boolean).slice(0, 12);
+      await env.DB.prepare("UPDATE kids SET reminders = ? WHERE id = ?").bind(JSON.stringify(list), mm[1]).run();
+    }
     ctx.waitUntil(notifyKid(env, mm[1], "Schedule updated", "Your bedtime settings changed."));
     return json(await kidView(env, mm[1]));
   }

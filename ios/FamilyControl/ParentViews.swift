@@ -209,6 +209,8 @@ struct KidDetailView: View {
     @State private var bedStart = Date()
     @State private var bedEnd = Date()
     @State private var code: CodeResponse?
+    @State private var reminders: [String] = []
+    @State private var newReminder = ""
 
     private var view: KidView? { model.family?.kids.first { $0.id == kidId } }
 
@@ -267,12 +269,33 @@ struct KidDetailView: View {
                     DatePicker("Lights out", selection: $bedStart, displayedComponents: .hourAndMinute)
                     DatePicker("Unlock time", selection: $bedEnd, displayedComponents: .hourAndMinute)
                     Button("Save bedtime") {
-                        Task { await model.setBedtime(kidId: kidId, start: hhmm(bedStart), end: hhmm(bedEnd)) }
+                        Task { await model.setBedtime(kidId: kidId, start: hhmm(bedStart), end: hhmm(bedEnd), reminders: reminders) }
                     }
                 } header: {
                     Text("Bedtime")
                 } footer: {
                     Text("A warning shows \(Schedules.windDownMinutes) minutes before lights out. In the morning, apps stay locked until chores are approved.")
+                }
+
+                Section {
+                    ForEach(reminders, id: \.self) { Text($0) }
+                        .onDelete { reminders.remove(atOffsets: $0) }
+                    HStack {
+                        TextField("Add (e.g. Brush your teeth)", text: $newReminder)
+                        Button("Add") {
+                            let t = newReminder.trimmingCharacters(in: .whitespaces)
+                            if !t.isEmpty { reminders.append(t) }
+                            newReminder = ""
+                        }
+                        .disabled(newReminder.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                    Button("Save reminders") {
+                        Task { await model.setBedtime(kidId: kidId, start: hhmm(bedStart), end: hhmm(bedEnd), reminders: reminders) }
+                    }
+                } header: {
+                    Text("Bedtime reminders")
+                } footer: {
+                    Text("Sent with the \(Schedules.windDownMinutes)-minute warning and again at lights out. Swipe left to remove one.")
                 }
 
                 Section {
@@ -290,6 +313,7 @@ struct KidDetailView: View {
             if let v = view {
                 bedStart = date(v.kid.bedtimeStart ?? "20:30")
                 bedEnd = date(v.kid.bedtimeEnd ?? "06:30")
+                reminders = v.kid.reminders ?? []
             }
         }
         .sheet(item: $code) { c in CodeSheet(code: c, title: "Pair \(view?.kid.name ?? "a kid")'s device") }
@@ -375,6 +399,12 @@ struct ParentSettingsView: View {
                     }
                 } header: {
                     Text("Parents")
+                }
+
+                Section {
+                    Toggle("Require Face ID to open", isOn: $model.requireFaceID)
+                } footer: {
+                    Text("Keeps kids who borrow this phone out of the parent controls.")
                 }
 
                 Section {

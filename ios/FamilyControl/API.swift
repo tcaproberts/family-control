@@ -12,6 +12,7 @@ struct KidInfo: Codable, Hashable, Identifiable {
     let name: String
     var bedtimeStart: String?
     var bedtimeEnd: String?
+    var reminders: [String]?
 }
 
 struct ChoreDTO: Codable, Hashable, Identifiable {

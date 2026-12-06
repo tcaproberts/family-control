@@ -1,3 +1,4 @@
+import LocalAuthentication
 import SwiftUI
 
 struct RootView: View {
@@ -8,7 +9,11 @@ struct RootView: View {
         case nil:
             WelcomeView()
         case .parent:
-            ParentHomeView()
+            if model.requireFaceID && !model.faceIDUnlocked {
+                FaceIDLockView()
+            } else {
+                ParentHomeView()
+            }
         case .kid:
             if model.authStatus == .approved {
                 KidHomeView()
@@ -125,6 +130,46 @@ struct ScreenTimeSetupView: View {
             }
         }
         .padding(24)
+    }
+}
+
+/// Parent phone lock: Face ID (or the phone's passcode as a fallback).
+struct FaceIDLockView: View {
+    @EnvironmentObject var model: AppModel
+    @State private var failed = false
+
+    var body: some View {
+        VStack(spacing: 20) {
+            Spacer()
+            Image(systemName: "faceid").font(.system(size: 64)).foregroundStyle(.tint)
+            Text("Family Control is locked").font(.title2.bold())
+            if failed { Text("Didn't match. Try again.").foregroundStyle(.secondary) }
+            Spacer()
+            Button {
+                Task { await unlock() }
+            } label: {
+                Text("Unlock with Face ID").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+        }
+        .padding(24)
+        .task { await unlock() }
+    }
+
+    private func unlock() async {
+        let ctx = LAContext()
+        var err: NSError?
+        guard ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &err) else {
+            model.faceIDUnlocked = true   // no Face ID or passcode set: don't lock the parent out
+            return
+        }
+        do {
+            model.faceIDUnlocked = try await ctx.evaluatePolicy(.deviceOwnerAuthentication,
+                                                                 localizedReason: "Open the parent controls")
+        } catch {
+            failed = true
+        }
     }
 }
 

@@ -10,9 +10,12 @@ class Monitor: DeviceActivityMonitor {
         switch activity {
         case .bedtime:
             state.inBedtime = true
+            notify(title: "Lights out. Screens are off.",
+                   body: state.reminders.isEmpty ? "Good night!" : "Before bed: " + list(state.reminders))
         case .windDown:
             notify(title: "\(Schedules.windDownMinutes) minutes to bedtime",
-                   body: "Save your game and start wrapping up.")
+                   body: state.reminders.isEmpty ? "Save your game and start wrapping up."
+                                                 : "Time to: " + list(state.reminders))
         default:
             break
         }
@@ -34,6 +37,10 @@ class Monitor: DeviceActivityMonitor {
         }
         StateStore.save(state)
         Shields.apply(state)
+    }
+
+    private func list(_ items: [String]) -> String {
+        items.count <= 1 ? items.joined() : items.dropLast().joined(separator: ", ") + ", and " + items.last!
     }
 
     private func notify(title: String, body: String) {

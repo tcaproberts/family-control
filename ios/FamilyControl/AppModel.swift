@@ -28,10 +28,24 @@ final class AppModel: ObservableObject {
     }
     @Published var selection: FamilyActivitySelection {
         didSet {
-            Shields.saveSelection(selection)
+            Shields.saveSelection(selection, lockMode)
             if role == .kid { Shields.apply(state) }
         }
     }
+    /// Block the chosen apps, or allow only the chosen apps. Each mode keeps its own list.
+    @Published var lockMode: LockMode = Shields.mode {
+        didSet {
+            guard lockMode != oldValue else { return }
+            Shields.mode = lockMode
+            selection = Shields.loadSelection(lockMode)
+        }
+    }
+
+    // Parent phone: Face ID before opening the dashboard (optional).
+    @Published var requireFaceID: Bool = AppGroup.defaults.bool(forKey: "requireFaceID") {
+        didSet { AppGroup.defaults.set(requireFaceID, forKey: "requireFaceID") }
+    }
+    @Published var faceIDUnlocked = false
     @Published var authStatus: AuthorizationStatus = AuthorizationCenter.shared.authorizationStatus
     @Published var uploading: Set<String> = []
 
@@ -134,6 +148,7 @@ final class AppModel: ObservableObject {
             s.bedtimeEnd = b
             if authStatus == .approved { try? Schedules.startBedtime(s) }
         }
+        if let r = k.kid.reminders, r != s.reminders { s.reminders = r }
         // A sent-back request clears the photos that need retaking.
         if let sub = k.submission, sub.status == "sent_back" {
             for item in sub.items where item.duplicate == true { s.photoKeys[item.choreId] = nil }
@@ -257,8 +272,8 @@ final class AppModel: ObservableObject {
 
     func deleteChore(_ chore: ChoreDTO) async { await parentCall("DELETE", "/api/chores/\(chore.id)") }
 
-    func setBedtime(kidId: String, start: String, end: String) async {
-        await parentCall("PATCH", "/api/kids/\(kidId)", ["bedtimeStart": start, "bedtimeEnd": end])
+    func setBedtime(kidId: String, start: String, end: String, reminders: [String]) async {
+        await parentCall("PATCH", "/api/kids/\(kidId)", ["bedtimeStart": start, "bedtimeEnd": end, "reminders": reminders])
     }
 
     func saveSettings(_ s: Settings) async {
