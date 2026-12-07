@@ -1,3 +1,4 @@
+import FamilyControls
 import SwiftUI
 
 struct ParentHomeView: View {
@@ -348,6 +349,8 @@ struct KidDetailView: View {
                     }
                 }
 
+                KidAppsSection(view: v)
+
                 Section {
                     ForEach(v.chores) { chore in
                         Toggle(isOn: Binding(
@@ -449,6 +452,74 @@ struct KidDetailView: View {
 
     private func date(_ s: String) -> Date {
         Calendar.current.date(from: FamilyState.components(s) ?? DateComponents(hour: 20, minute: 30)) ?? .now
+    }
+}
+
+// MARK: - Apps that lock, set from the parent phone
+
+struct KidAppsSection: View {
+    @EnvironmentObject var model: AppModel
+    let view: KidView
+    @State private var showPicker = false
+    @State private var picked = FamilyActivitySelection(includeEntireCategory: true)
+    @State private var pickedMode = LockMode.blockChosen
+    @State private var confirmClear = false
+
+    private var apps: AppsDTO? { view.apps }
+    private var mode: LockMode { apps?.lockMode ?? .blockChosen }
+    private var name: String { view.kid.name }
+
+    var body: some View {
+        Section {
+            Picker("When locked", selection: Binding(
+                get: { mode },
+                set: { m in Task { await model.setApps(kidId: view.id, mode: m) } }
+            )) {
+                Text("Block chosen apps").tag(LockMode.blockChosen)
+                Text("Allow only chosen").tag(LockMode.allowOnlyChosen)
+            }
+            .pickerStyle(.segmented)
+
+            Button(mode == .blockChosen ? "Choose apps to block" : "Choose apps to allow") {
+                Task {
+                    guard await model.allowPickerOnParentPhone() else { return }
+                    pickedMode = mode
+                    picked = Shields.withCategories(Shields.decode(apps?.list(mode)))
+                    showPicker = true
+                }
+            }
+            LabeledContent("Picked on this phone", value: AppModel.counts(Shields.decode(apps?.list(mode)) ?? .init()).summary)
+                .foregroundStyle(.secondary)
+
+            if let c = apps?.onDevice(mode), !c.isEmpty {
+                LabeledContent("Picked on \(name)'s device", value: c.summary)
+                    .foregroundStyle(.secondary)
+                Button("Clear apps picked on \(name)'s device", role: .destructive) { confirmClear = true }
+            }
+            if let by = apps?.updatedBy {
+                Text("Last changed by \(by)").font(.caption).foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("Apps that lock")
+        } footer: {
+            Text(mode == .blockChosen
+                 ? "\(name)'s devices lock the apps you pick here plus any picked on the device itself. Leave Messages, school apps, and medical apps (like Loop or Dexcom) unchecked."
+                 : "\(name)'s devices lock everything except the apps you pick here plus any picked on the device itself. Pick Loop, Dexcom, Messages, and any others to keep open. Phone, Settings, and emergency calls always work.")
+        }
+        .familyActivityPicker(headerText: "Apps for \(name)", isPresented: $showPicker, selection: $picked)
+        .onChange(of: showPicker) { _, open in
+            guard !open else { return }
+            let before = Shields.decode(apps?.list(pickedMode)) ?? FamilyActivitySelection()
+            let changed = picked.applicationTokens != before.applicationTokens
+                || picked.categoryTokens != before.categoryTokens
+                || picked.webDomainTokens != before.webDomainTokens
+            if changed { Task { await model.setApps(kidId: view.id, list: picked, for: pickedMode) } }
+        }
+        .confirmationDialog("Clear the apps picked on \(name)'s device?", isPresented: $confirmClear, titleVisibility: .visible) {
+            Button("Clear", role: .destructive) { Task { await model.setApps(kidId: view.id, clearDevice: true) } }
+        } message: {
+            Text("Only the apps you pick on this phone will count. In Allow only chosen mode, check that medical apps are on your list first.")
+        }
     }
 }
 

@@ -179,6 +179,15 @@ struct KidDeviceSettings: View {
     var body: some View {
         NavigationStack {
             Form {
+                if let apps = model.kidState?.apps, apps.list(model.lockMode) != nil || apps.updatedBy != nil {
+                    Section {
+                        LabeledContent("Picked on a parent phone",
+                                       value: AppModel.counts(Shields.loadParentSelection(model.lockMode)).summary)
+                        if let by = apps.updatedBy { Text("Last changed by \(by)").font(.caption).foregroundStyle(.secondary) }
+                    } footer: {
+                        Text("Parents can change the lock mode and app list from their phone. This device locks those apps together with the ones picked below.")
+                    }
+                }
                 Section {
                     Picker("When locked", selection: $model.lockMode) {
                         Text("Block chosen apps").tag(LockMode.blockChosen)

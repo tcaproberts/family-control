@@ -70,6 +70,16 @@ echo "7d. weekend bedtime"
 req PATCH /api/kids/$KID "$PARENT" -d '{"weekendBedtimeStart":"22:00","weekendBedtimeEnd":"08:00"}' | j "['kid']"
 req PATCH /api/kids/$KID "$PARENT" -d '{"weekendBedtimeStart":null,"weekendBedtimeEnd":null}' | j "['kid']['weekendBedtimeStart']"
 
-echo "8. bad token -> $(req GET /api/me not-a-real-token-xxxxxxxxxxxx)"
+echo "8. app lists from the parent phone"
+SEL=$(printf '{"applicationTokens":[],"categoryTokens":[],"webDomainTokens":[]}' | base64 -w0)
+req PUT /api/kids/$KID/apps "$PARENT" -d "{\"mode\":\"allowOnlyChosen\",\"allow\":\"$SEL\"}" | j "['apps']"
+req PUT /api/kid/apps "$KIDT" -d '{"counts":{"block":{"apps":3,"categories":1,"sites":0}}}' >/dev/null
+echo "   kid sees: $(req GET /api/kid/state "$KIDT" | j "['apps']")"
+req PUT /api/kids/$KID/apps "$PARENT" -d '{"clearDevice":true,"block":null}' >/dev/null
+echo "   after clear: $(req GET /api/kid/state "$KIDT" | j "['apps']")"
+echo "   bad list -> $(req PUT /api/kids/$KID/apps "$PARENT" -d '{"block":"not base64!"}')"
+echo "   kid cannot set parent lists -> $(req PUT /api/kids/$KID/apps "$KIDT" -d '{"mode":"blockChosen"}')"
+
+echo "9. bad token -> $(req GET /api/me not-a-real-token-xxxxxxxxxxxx)"
 rm -f "$IMG"
 echo "ALL STEPS RAN"

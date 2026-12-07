@@ -26,20 +26,28 @@ final class AppModel: ObservableObject {
             if role == .kid { Shields.apply(state) }
         }
     }
+    /// Apps picked on this kid device itself (behind the parent PIN). Locked together with the
+    /// apps a parent picks on their phone.
     @Published var selection: FamilyActivitySelection {
         didSet {
             Shields.saveSelection(selection, lockMode)
-            if role == .kid { Shields.apply(state) }
+            if role == .kid {
+                Shields.apply(state)
+                reportDeviceApps()
+            }
         }
     }
     /// Block the chosen apps, or allow only the chosen apps. Each mode keeps its own list.
+    /// The server holds the mode for each kid, so a parent phone can change it too.
     @Published var lockMode: LockMode = Shields.mode {
         didSet {
             guard lockMode != oldValue else { return }
             Shields.mode = lockMode
             selection = Shields.loadSelection(lockMode)
+            if role == .kid && !applyingServer { reportDeviceApps(mode: lockMode) }
         }
     }
+    private var applyingServer = false
 
     // Parent phone: Face ID before opening the dashboard (optional).
     @Published var requireFaceID: Bool = AppGroup.defaults.bool(forKey: "requireFaceID") {
@@ -121,6 +129,7 @@ final class AppModel: ObservableObject {
                 lastError = nil
             } catch { lastError = error.localizedDescription }
             state = s
+            if authStatus == .approved { Shields.apply(s) }   // the parent's app lists may have changed
         case nil:
             break
         }
@@ -169,6 +178,7 @@ final class AppModel: ObservableObject {
             if authStatus == .approved { try? Schedules.startBedtime(s) }
         }
         if let r = k.kid.reminders, r != s.reminders { s.reminders = r }
+        if let apps = k.apps { applyApps(apps) }
         // A sent-back request clears the photos that need retaking.
         if let sub = k.submission, sub.status == "sent_back" {
             for item in sub.items where item.duplicate == true { s.photoKeys[item.choreId] = nil }
@@ -191,6 +201,53 @@ final class AppModel: ObservableObject {
         }
         authStatus = AuthorizationCenter.shared.authorizationStatus
         if role == .kid { Shields.apply(state) }
+    }
+
+    /// Take the lock mode and the parent-picked app lists from the server.
+    private func applyApps(_ apps: AppsDTO) {
+        for m in LockMode.allCases {
+            Shields.saveParentSelection(Shields.decode(apps.list(m)), m)
+        }
+        // A parent cleared the apps picked on this device.
+        let seq = apps.clearSeq ?? 0
+        let seen = AppGroup.defaults.integer(forKey: "deviceClearSeq")
+        if seq > seen {
+            AppGroup.defaults.set(seq, forKey: "deviceClearSeq")
+            for m in LockMode.allCases { Shields.saveSelection(FamilyActivitySelection(), m) }
+            selection = Shields.loadSelection(lockMode)
+        } else if seq < seen {
+            AppGroup.defaults.set(seq, forKey: "deviceClearSeq")   // the kid was re-created on the server
+        }
+        if apps.updatedAt == nil {
+            // Nobody has set this kid's apps on the server yet: keep this device's mode and send it up.
+            reportDeviceApps(mode: lockMode)
+        } else {
+            applyingServer = true
+            lockMode = apps.lockMode
+            applyingServer = false
+            if apps.onDevice == nil && !Self.counts(selection).isEmpty { reportDeviceApps() }
+        }
+    }
+
+    static func counts(_ s: FamilyActivitySelection) -> AppCounts {
+        AppCounts(apps: s.applicationTokens.count, categories: s.categoryTokens.count, sites: s.webDomainTokens.count)
+    }
+
+    /// Tell the server how many apps were picked on this device (so parents see them), and the
+    /// lock mode when it was changed here.
+    private func reportDeviceApps(mode: LockMode? = nil) {
+        var counts: [String: Any] = [:]
+        for m in LockMode.allCases {
+            let c = Self.counts(Shields.loadSelection(m))
+            counts[m == .blockChosen ? "block" : "allow"] = ["apps": c.apps, "categories": c.categories, "sites": c.sites]
+        }
+        var body: [String: Any] = ["counts": counts]
+        if let mode { body["mode"] = mode.rawValue }
+        Task {
+            do {
+                let _: KidStateResponse = try await API.shared.send("PUT", "/api/kid/apps", body)
+            } catch { lastError = error.localizedDescription }
+        }
     }
 
     func isDone(_ chore: ChoreDTO) -> Bool { state.doneIds.contains(chore.id) }
@@ -300,6 +357,36 @@ final class AppModel: ObservableObject {
 
     func resume(kidId: String? = nil) async {
         await parentCall("POST", "/api/resume", kidId.map { ["kidId": $0] } ?? [:])
+    }
+
+    /// Which apps lock on a kid's devices. Pass only what changes; a list of nil leaves it as is.
+    func setApps(kidId: String, mode: LockMode? = nil, list: FamilyActivitySelection? = nil, for listMode: LockMode? = nil,
+                 clearDevice: Bool = false) async {
+        var b: [String: Any] = [:]
+        if let mode { b["mode"] = mode.rawValue }
+        if let list, let listMode {
+            let empty = list.applicationTokens.isEmpty && list.categoryTokens.isEmpty && list.webDomainTokens.isEmpty
+            b[listMode == .blockChosen ? "block" : "allow"] = empty ? NSNull() : (Shields.encode(list) ?? NSNull())
+        }
+        if clearDevice { b["clearDevice"] = true }
+        guard !b.isEmpty else { return }
+        await parentCall("PUT", "/api/kids/\(kidId)/apps", b)
+    }
+
+    /// Apple's app picker needs Screen Time permission on the phone that shows it. On a parent phone
+    /// this only allows the picker: Shields.apply never locks a device that isn't paired as a kid,
+    /// and no bedtime schedule is started here.
+    func allowPickerOnParentPhone() async -> Bool {
+        if authStatus == .approved { return true }
+        do {
+            try await AuthorizationCenter.shared.requestAuthorization(for: .individual)
+            lastError = nil
+        } catch {
+            let ns = error as NSError
+            lastError = "Screen Time permission is needed to choose apps. \(error.localizedDescription) (\(ns.domain) \(ns.code))"
+        }
+        authStatus = AuthorizationCenter.shared.authorizationStatus
+        return authStatus == .approved
     }
 
     var anyPaused: Bool { family?.kids.contains { $0.pause.isActive } ?? false }

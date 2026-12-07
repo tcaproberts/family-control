@@ -114,6 +114,8 @@ interface KidRow {
   weekend_bedtime_start: string | null; weekend_bedtime_end: string | null; reminders: string;
   pause_from: string | null; pause_until: string | null; pause_indefinite: number;
   day_pass_date: string | null; day_pass_skip_bedtime: number;
+  lock_mode: string; apps_block: string | null; apps_allow: string | null; apps_updated_by: string | null; apps_updated_at: string | null;
+  device_apps: string | null; device_clear_seq: number;
 }
 interface ChoreRow { id: string; kid_id: string; title: string; needs_photo: number; sort: number }
 interface SubRow {
@@ -126,6 +128,43 @@ const subOut = (s: SubRow) => ({
   id: s.id, kidId: s.kid_id, date: s.date, items: JSON.parse(s.items), status: s.status, note: s.note,
   decidedBy: s.decided_by, decidedAt: s.decided_at, ai: s.ai_result ? JSON.parse(s.ai_result) : null, createdAt: s.created_at,
 });
+
+const LOCK_MODES = ["blockChosen", "allowOnlyChosen"] as const;
+const SELECTION_MAX = 256_000; // an encoded FamilyActivitySelection; a few hundred bytes per app
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
+
+/** The app lists a parent set, plus what the kid's device picked on its own. */
+function appsOut(k: KidRow) {
+  let onDevice: unknown = null;
+  try { onDevice = k.device_apps ? JSON.parse(k.device_apps) : null; } catch { onDevice = null; }
+  return {
+    mode: LOCK_MODES.includes(k.lock_mode as (typeof LOCK_MODES)[number]) ? k.lock_mode : "blockChosen",
+    block: k.apps_block, allow: k.apps_allow,
+    updatedBy: k.apps_updated_by, updatedAt: k.apps_updated_at,
+    onDevice, clearSeq: k.device_clear_seq ?? 0,
+  };
+}
+
+/** A selection from the app: base64 text, null to clear, or undefined to leave as is. */
+function selectionIn(x: unknown): string | null | undefined | Error {
+  if (x === undefined) return undefined;
+  if (x === null || x === "") return null;
+  if (typeof x !== "string" || x.length > SELECTION_MAX || !BASE64.test(x)) return new Error("bad app list");
+  return x;
+}
+
+/** Counts the kid's device reports for its own picks: {block:{apps,categories,sites}, allow:{...}}. */
+function countsIn(x: unknown): Json | null {
+  if (!isObj(x)) return null;
+  const out: Json = {};
+  for (const mode of ["block", "allow"]) {
+    const c = x[mode];
+    if (!isObj(c)) continue;
+    const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.min(10_000, Math.floor(v))) : 0);
+    out[mode] = { apps: n(c.apps), categories: n(c.categories), sites: n(c.sites) };
+  }
+  return out;
+}
 
 /** from = a Lock In countdown that hasn't started yet (null once locked). until = when it ends. */
 function pauseOut(k: KidRow) {
@@ -170,6 +209,7 @@ async function kidView(env: Env, kidId: string) {
     pause: pauseOut(kid),
     dayPass: dayPassOut(env, kid),
     bonusMinutes: d?.bonus_minutes ?? 0,
+    apps: appsOut(kid),
   };
 }
 
@@ -355,6 +395,21 @@ async function kidRoutes(req: Request, env: Env, ctx: ExecutionContext, dev: Dev
     return v ? json({ ...v, settings: await readSettings(env) }) : fail(404, "kid not found");
   }
 
+  // The kid's device, from its PIN-protected settings: change the lock mode, and report how many
+  // apps were picked on the device itself so parents can see them.
+  if (path === "/api/kid/apps" && m === "PUT") {
+    const b = await body(req);
+    if (b.mode !== undefined) {
+      if (!LOCK_MODES.includes(b.mode as (typeof LOCK_MODES)[number])) return fail(400, "mode must be blockChosen or allowOnlyChosen");
+      await env.DB.prepare("UPDATE kids SET lock_mode = ?, apps_updated_by = ?, apps_updated_at = ? WHERE id = ?")
+        .bind(b.mode, dev.name, nowIso(), kidId).run();
+    }
+    const counts = countsIn(b.counts);
+    if (counts) await env.DB.prepare("UPDATE kids SET device_apps = ? WHERE id = ?").bind(JSON.stringify(counts), kidId).run();
+    const v = await kidView(env, kidId);
+    return v ? json({ ...v, settings: await readSettings(env) }) : fail(404, "kid not found");
+  }
+
   if (path === "/api/kid/photo" && m === "POST") {
     const type = req.headers.get("content-type") ?? "";
     if (!type.startsWith("image/jpeg")) return fail(415, "JPEG only");
@@ -535,6 +590,30 @@ async function parentRoutes(req: Request, env: Env, ctx: ExecutionContext, dev: 
       await env.DB.prepare("UPDATE kids SET reminders = ? WHERE id = ?").bind(JSON.stringify(list), mm[1]).run();
     }
     ctx.waitUntil(notifyKid(env, mm[1], "Schedule updated", "Your bedtime settings changed."));
+    return json(await kidView(env, mm[1]));
+  }
+
+  // Which apps lock on this kid's devices: the mode, and the lists picked on a parent phone.
+  mm = path.match(/^\/api\/kids\/([A-Za-z0-9_-]+)\/apps$/);
+  if (mm && m === "PUT") {
+    const b = await body(req);
+    const kid = await env.DB.prepare("SELECT id FROM kids WHERE id = ?").bind(mm[1]).first();
+    if (!kid) return fail(404, "kid not found");
+    const block = selectionIn(b.block), allow = selectionIn(b.allow);
+    if (block instanceof Error || allow instanceof Error) return fail(400, "bad app list");
+    if (b.mode !== undefined && !LOCK_MODES.includes(b.mode as (typeof LOCK_MODES)[number])) {
+      return fail(400, "mode must be blockChosen or allowOnlyChosen");
+    }
+    const sets: string[] = [], binds: unknown[] = [];
+    if (b.mode !== undefined) { sets.push("lock_mode = ?"); binds.push(b.mode); }
+    if (block !== undefined) { sets.push("apps_block = ?"); binds.push(block); }
+    if (allow !== undefined) { sets.push("apps_allow = ?"); binds.push(allow); }
+    if (b.clearDevice === true) sets.push("device_clear_seq = device_clear_seq + 1, device_apps = NULL");
+    if (!sets.length) return fail(400, "nothing to change");
+    sets.push("apps_updated_by = ?", "apps_updated_at = ?");
+    binds.push(dev.name, nowIso(), mm[1]);
+    await env.DB.prepare(`UPDATE kids SET ${sets.join(", ")} WHERE id = ?`).bind(...binds).run();
+    ctx.waitUntil(notifyKid(env, mm[1], "Apps updated", `${dev.name} changed which apps lock.`));
     return json(await kidView(env, mm[1]));
   }
 
