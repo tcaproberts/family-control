@@ -192,9 +192,12 @@ struct KidDeviceSettings: View {
                 } header: {
                     Text("What gets locked on this device")
                 } footer: {
-                    Text(model.lockMode == .blockChosen
-                         ? "Only the apps you pick are locked. Leave Messages, school apps, and medical apps (like Loop or Dexcom) unchecked."
-                         : "Everything is locked except the apps you pick. Pick Loop, Dexcom, Messages, and any others to keep open. Phone, Settings, and emergency calls always work.")
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(model.lockMode == .blockChosen
+                             ? "Only the apps you pick are locked. Leave Messages, school apps, and medical apps (like Loop or Dexcom) unchecked."
+                             : "Everything is locked except the apps you pick. Pick Loop, Dexcom, Messages, and any others to keep open. Phone, Settings, and emergency calls always work.")
+                        Text("Can't find an app? Type its name in the search field at the top of the list, or look in the Other category. Ticking a whole category covers every app in it. Apps you build and install yourself (like Loop, Trio, or LoopFollow) never appear in Apple's list. After locking, open each medical app to check it still works.")
+                    }
                 }
                 Section {
                     Button("Unpair this device", role: .destructive) { confirmUnpair = true }
