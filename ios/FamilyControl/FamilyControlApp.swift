@@ -27,9 +27,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         let center = UNUserNotificationCenter.current()
         center.delegate = self
         let approve = UNNotificationAction(identifier: "APPROVE", title: "Approve", options: [.authenticationRequired])
+        let bonus = UNNotificationAction(identifier: "APPROVE_BONUS", title: "Approve +\(AppModel.bonusMinutes) min",
+                                         options: [.authenticationRequired])
         let sendBack = UNNotificationAction(identifier: "SEND_BACK", title: "Send back", options: [.foreground])
         center.setNotificationCategories([
-            UNNotificationCategory(identifier: "APPROVAL", actions: [approve, sendBack], intentIdentifiers: []),
+            UNNotificationCategory(identifier: "APPROVAL", actions: [approve, bonus, sendBack], intentIdentifiers: []),
         ])
         Task { @MainActor in
             if AppModel.shared.role != nil { AppModel.shared.registerForPush() }
@@ -64,10 +66,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         let info = response.notification.request.content.userInfo
         let model = await AppModel.shared
         await model.refresh()
-        guard response.actionIdentifier == "APPROVE",
+        let action = response.actionIdentifier
+        guard action == "APPROVE" || action == "APPROVE_BONUS",
               let id = info["submissionId"] as? String,
               let sub = await model.pendingRequests.first(where: { $0.1.id == id })?.1
         else { return }
-        await model.decide(sub, approve: true)
+        await model.decide(sub, approve: true, bonus: action == "APPROVE_BONUS" ? AppModel.bonusMinutes : 0)
     }
 }

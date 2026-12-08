@@ -1,8 +1,10 @@
 # Family Control
 
 A small iPhone and iPad app for one family. Apps a parent picks stay locked each morning until the
-day's chores are done and a parent approves. A parent can pause all screens for family time, and
-screens lock automatically at bedtime, with a 15-minute warning.
+day's chores are done and a parent approves. A parent can lock screens now or after a countdown
+(with a 1-minute warning), give a Day Pass for sick days and trips, and approve with a +5 minute
+bonus. Screens lock automatically at bedtime, with a 15-minute warning, and weekends can have a
+later bedtime.
 
 It uses Apple's Screen Time APIs (FamilyControls, ManagedSettings, and DeviceActivity) through
 Family Sharing. The app collects no data and shows no ads.

@@ -7,17 +7,17 @@ class Monitor: DeviceActivityMonitor {
     override func intervalDidStart(for activity: DeviceActivityName) {
         super.intervalDidStart(for: activity)
         var state = StateStore.load()
-        switch activity {
-        case .bedtime:
+        let quiet = state.dayPassSkipsBedtime()   // Day Pass: no bedtime tonight
+        if activity.isBedtime {
             state.inBedtime = true
-            notify(title: "Lights out. Screens are off.",
-                   body: state.reminders.isEmpty ? "Good night!" : "Before bed: " + list(state.reminders))
-        case .windDown:
+            if !quiet {
+                notify(title: "Lights out. Screens are off.",
+                       body: state.reminders.isEmpty ? "Good night!" : "Before bed: " + list(state.reminders))
+            }
+        } else if activity.isWindDown, !quiet {
             notify(title: "\(Schedules.windDownMinutes) minutes to bedtime",
                    body: state.reminders.isEmpty ? "Save your game and start wrapping up."
                                                  : "Time to: " + list(state.reminders))
-        default:
-            break
         }
         StateStore.save(state)
         Shields.apply(state)
@@ -26,17 +26,24 @@ class Monitor: DeviceActivityMonitor {
     override func intervalDidEnd(for activity: DeviceActivityName) {
         super.intervalDidEnd(for: activity)
         var state = StateStore.load()
-        switch activity {
-        case .bedtime:
+        if activity.isBedtime {
             state.inBedtime = false
             state.startNewDay()   // morning: locked until today's chores are approved
-        case .pause:
+        } else if activity == .pause {
             state.pausedUntil = nil
-        default:
-            break
+        } else if activity == .dayPass {
+            state.dayPassDate = nil   // midnight: a skipped bedtime locks again
         }
         StateStore.save(state)
         Shields.apply(state)
+    }
+
+    /// 1 minute before a Lock In countdown ends.
+    override func intervalWillStartWarning(for activity: DeviceActivityName) {
+        super.intervalWillStartWarning(for: activity)
+        if activity == .pause {
+            notify(title: "1 minute left", body: "Screens lock in 1 minute. Save your game now.")
+        }
     }
 
     private func list(_ items: [String]) -> String {

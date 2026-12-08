@@ -40,7 +40,8 @@ req POST /api/submissions/$SUB/decide "$PARENT" -d '{"decision":"send_back","not
 KEY2=$(curl -sS -X POST $B/api/kid/photo -H "authorization: Bearer $KIDT" -H 'content-type: image/jpeg' --data-binary @"$IMG" | j "['key']")
 SUB2=$(req POST /api/kid/submit "$KIDT" -d "{\"items\":[{\"choreId\":\"$C1\",\"photoKey\":\"$KEY2\"},{\"choreId\":\"$C2\"}]}" | j "['submissionId']")
 req GET /api/kid/state "$KIDT" | j "['submission']['items'][0]"
-req POST /api/submissions/$SUB2/decide "$PARENT" -d '{"decision":"approve"}' | j "['approved'], d['approvedBy']" 2>/dev/null || req GET /api/kid/state "$KIDT" | j "['approved']"
+req POST /api/submissions/$SUB2/decide "$PARENT" -d '{"decision":"approve","bonusMinutes":5}' | j "['approved']" 2>/dev/null || req GET /api/kid/state "$KIDT" | j "['approved']"
+echo "   bonus: $(req GET /api/kid/state "$KIDT" | j "['bonusMinutes']")"
 echo "   double-decide -> $(req POST /api/submissions/$SUB2/decide "$PARENT" -d '{"decision":"approve"}')"
 
 echo "7. pause and resume"
@@ -50,6 +51,24 @@ req POST /api/pause "$PARENT" -d '{}' >/dev/null
 echo "   indefinite: $(req GET /api/kid/state "$KIDT" | j "['pause']")"
 req POST /api/resume "$PARENT" -d '{}' >/dev/null
 echo "   resumed: $(req GET /api/kid/state "$KIDT" | j "['pause']")"
+
+echo "7b. lock in 10 min, extend +5, cancel"
+req POST /api/pause "$PARENT" -d '{"inMinutes":10}' >/dev/null
+echo "   countdown: $(req GET /api/kid/state "$KIDT" | j "['pause']")"
+req POST /api/pause/extend "$PARENT" -d '{}' >/dev/null
+echo "   extended: $(req GET /api/kid/state "$KIDT" | j "['pause']")"
+req POST /api/resume "$PARENT" -d '{}' >/dev/null
+echo "   extend with no countdown -> $(req POST /api/pause/extend "$PARENT" -d '{}')"
+
+echo "7c. day pass (skip bedtime), then cancel"
+req POST /api/day-pass "$PARENT" -d "{\"kidId\":\"$KID\",\"skipBedtime\":true}" >/dev/null
+echo "   on: $(req GET /api/kid/state "$KIDT" | j "['dayPass']")"
+req POST /api/day-pass "$PARENT" -d '{"cancel":true}' >/dev/null
+echo "   off: $(req GET /api/kid/state "$KIDT" | j "['dayPass']")"
+
+echo "7d. weekend bedtime"
+req PATCH /api/kids/$KID "$PARENT" -d '{"weekendBedtimeStart":"22:00","weekendBedtimeEnd":"08:00"}' | j "['kid']"
+req PATCH /api/kids/$KID "$PARENT" -d '{"weekendBedtimeStart":null,"weekendBedtimeEnd":null}' | j "['kid']['weekendBedtimeStart']"
 
 echo "8. bad token -> $(req GET /api/me not-a-real-token-xxxxxxxxxxxx)"
 rm -f "$IMG"

@@ -133,19 +133,39 @@ final class AppModel: ObservableObject {
             s.photoKeys = [:]
         }
         s.approved = k.approved
-        let oldUntil = s.pausedUntil
+
+        // Pause, or a Lock In countdown.
+        let oldPause = (s.pauseFrom, s.pausedUntil, s.pausedIndefinitely)
         s.pausedIndefinitely = k.pause.indefinite
         s.pausedUntil = k.pause.untilDate
-        if let until = s.pausedUntil, until != oldUntil {
-            try? Schedules.startPause(until: until)
-        } else if s.pausedUntil == nil {
-            Schedules.stopPause()
+        s.pauseFrom = k.pause.fromDate
+        if oldPause != (s.pauseFrom, s.pausedUntil, s.pausedIndefinitely) {
+            if s.pausedIndefinitely || s.pausedUntil != nil {
+                try? Schedules.startPause(from: s.pauseFrom, until: s.pausedUntil)
+            } else {
+                Schedules.stopPause()
+            }
         }
-        if let a = k.kid.bedtimeStart.flatMap(FamilyState.components),
-           let b = k.kid.bedtimeEnd.flatMap(FamilyState.components),
-           a != s.bedtimeStart || b != s.bedtimeEnd {
+
+        // Day Pass.
+        let passDate = k.dayPass?.active == true ? k.date : nil
+        let skip = k.dayPass?.skipBedtime == true
+        if passDate != s.dayPassDate || skip != (s.dayPassSkipsBedtime ?? false) {
+            s.dayPassDate = passDate
+            s.dayPassSkipsBedtime = skip
+            if passDate != nil { try? Schedules.startDayPass() } else { Schedules.stopDayPass() }
+        }
+
+        // Bedtime: school nights, plus weekends if they differ.
+        let a = k.kid.bedtimeStart.flatMap(FamilyState.components) ?? s.bedtimeStart
+        let b = k.kid.bedtimeEnd.flatMap(FamilyState.components) ?? s.bedtimeEnd
+        let wa = k.kid.weekendBedtimeStart.flatMap(FamilyState.components)
+        let wb = k.kid.weekendBedtimeEnd.flatMap(FamilyState.components)
+        if a != s.bedtimeStart || b != s.bedtimeEnd || wa != s.weekendBedtimeStart || wb != s.weekendBedtimeEnd {
             s.bedtimeStart = a
             s.bedtimeEnd = b
+            s.weekendBedtimeStart = wa
+            s.weekendBedtimeEnd = wb
             if authStatus == .approved { try? Schedules.startBedtime(s) }
         }
         if let r = k.kid.reminders, r != s.reminders { s.reminders = r }
@@ -230,9 +250,13 @@ final class AppModel: ObservableObject {
         await refresh()
     }
 
-    func decide(_ sub: Submission, approve: Bool, note: String? = nil) async {
+    nonisolated static let bonusMinutes = 5
+
+    /// bonus: extra minutes for a good attitude ("Approve +5 min").
+    func decide(_ sub: Submission, approve: Bool, note: String? = nil, bonus: Int = 0) async {
         var b: [String: Any] = ["decision": approve ? "approve" : "send_back"]
         if let note, !note.isEmpty { b["note"] = note }
+        if approve && bonus > 0 { b["bonusMinutes"] = bonus }
         await parentCall("POST", "/api/submissions/\(sub.id)/decide", b)
     }
 
@@ -246,12 +270,32 @@ final class AppModel: ObservableObject {
         await parentCall("POST", "/api/kids/\(kid.id)/\(locked ? "lock" : "unlock")")
     }
 
-    /// minutes = nil pauses until resumed. kidId = nil means everyone.
-    func pause(minutes: Int?, kidId: String? = nil) async {
+    /// Lock Now (inMinutes = nil) or Lock In a countdown. minutes = nil pauses until resumed.
+    /// kidId = nil means everyone.
+    func pause(minutes: Int?, inMinutes: Int? = nil, kidId: String? = nil) async {
         var b: [String: Any] = [:]
         if let minutes { b["minutes"] = minutes }
+        if let inMinutes { b["inMinutes"] = inMinutes }
         if let kidId { b["kidId"] = kidId }
         await parentCall("POST", "/api/pause", b)
+    }
+
+    /// Adds 5 minutes to a running Lock In countdown.
+    func extendCountdown(kidId: String? = nil) async {
+        await parentCall("POST", "/api/pause/extend", kidId.map { ["kidId": $0] } ?? [:])
+    }
+
+    /// Day Pass: no chores today. skipBedtime also skips tonight's bedtime lock (until midnight).
+    func dayPass(kidId: String? = nil, skipBedtime: Bool) async {
+        var b: [String: Any] = ["skipBedtime": skipBedtime]
+        if let kidId { b["kidId"] = kidId }
+        await parentCall("POST", "/api/day-pass", b)
+    }
+
+    func endDayPass(kidId: String? = nil) async {
+        var b: [String: Any] = ["cancel": true]
+        if let kidId { b["kidId"] = kidId }
+        await parentCall("POST", "/api/day-pass", b)
     }
 
     func resume(kidId: String? = nil) async {
@@ -259,6 +303,11 @@ final class AppModel: ObservableObject {
     }
 
     var anyPaused: Bool { family?.kids.contains { $0.pause.isActive } ?? false }
+    /// The soonest Lock In countdown end, if one is running.
+    var countdownEnd: Date? {
+        family?.kids.filter { $0.pause.isCountingDown }.compactMap { $0.pause.fromDate }.min()
+    }
+    var anyDayPass: Bool { family?.kids.contains { $0.dayPass?.active == true } ?? false }
 
     func addKid(_ name: String) async { await parentCall("POST", "/api/kids", ["name": name]) }
 
@@ -272,8 +321,13 @@ final class AppModel: ObservableObject {
 
     func deleteChore(_ chore: ChoreDTO) async { await parentCall("DELETE", "/api/chores/\(chore.id)") }
 
-    func setBedtime(kidId: String, start: String, end: String, reminders: [String]) async {
-        await parentCall("PATCH", "/api/kids/\(kidId)", ["bedtimeStart": start, "bedtimeEnd": end, "reminders": reminders])
+    /// weekend = nil means Friday and Saturday nights use the school-night times.
+    func setBedtime(kidId: String, start: String, end: String, weekend: (String, String)?, reminders: [String]) async {
+        await parentCall("PATCH", "/api/kids/\(kidId)", [
+            "bedtimeStart": start, "bedtimeEnd": end,
+            "weekendBedtimeStart": weekend?.0 ?? NSNull(), "weekendBedtimeEnd": weekend?.1 ?? NSNull(),
+            "reminders": reminders,
+        ])
     }
 
     func saveSettings(_ s: Settings) async {

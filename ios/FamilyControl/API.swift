@@ -12,6 +12,8 @@ struct KidInfo: Codable, Hashable, Identifiable {
     let name: String
     var bedtimeStart: String?
     var bedtimeEnd: String?
+    var weekendBedtimeStart: String?   // nil = same as school nights
+    var weekendBedtimeEnd: String?
     var reminders: [String]?
 }
 
@@ -65,9 +67,20 @@ struct Submission: Codable, Hashable, Identifiable {
 struct PauseDTO: Codable, Hashable {
     let indefinite: Bool
     let until: String?
+    var from: String?          // a Lock In countdown: screens lock at this time
 
     var untilDate: Date? { until.flatMap(ISO.parse) }
-    var isActive: Bool { indefinite || (untilDate.map { $0 > .now } ?? false) }
+    var fromDate: Date? { from.flatMap(ISO.parse) }
+    private var on: Bool { indefinite || (untilDate.map { $0 > .now } ?? false) }
+    /// Locked right now.
+    var isActive: Bool { on && !isCountingDown }
+    /// A Lock In countdown is running.
+    var isCountingDown: Bool { on && (fromDate.map { $0 > .now } ?? false) }
+}
+
+struct DayPassDTO: Codable, Hashable {
+    let active: Bool
+    let skipBedtime: Bool
 }
 
 struct KidView: Codable, Hashable, Identifiable {
@@ -78,6 +91,8 @@ struct KidView: Codable, Hashable, Identifiable {
     let approvedBy: String?
     let submission: Submission?
     let pause: PauseDTO
+    var dayPass: DayPassDTO?
+    var bonusMinutes: Int?
     var id: String { kid.id }
 }
 
@@ -95,6 +110,8 @@ struct KidStateResponse: Codable {
     let approvedBy: String?
     let submission: Submission?
     let pause: PauseDTO
+    var dayPass: DayPassDTO?
+    var bonusMinutes: Int?
     let settings: Settings
 }
 

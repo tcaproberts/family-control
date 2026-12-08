@@ -178,11 +178,12 @@ struct FaceIDLockView: View {
 struct StatusBanner: View {
     let reason: LockReason?
     var pendingText: String?
+    var dayPass = false
 
     var body: some View {
         let (text, symbol, color): (String, String, Color) = {
             switch reason {
-            case .none: return ("Unlocked. Enjoy!", "lock.open.fill", .green)
+            case .none: return dayPass ? ("Day Pass. Enjoy!", "ticket.fill", .purple) : ("Unlocked. Enjoy!", "lock.open.fill", .green)
             case .bedtime: return ("Bedtime. Screens are off.", "moon.stars.fill", .indigo)
             case .paused: return ("Paused for family time", "pause.circle.fill", .orange)
             case .choresDue: return (pendingText ?? "Chores first", pendingText == nil ? "lock.fill" : "hourglass", pendingText == nil ? .red : .blue)

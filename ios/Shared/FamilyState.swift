@@ -7,6 +7,7 @@ enum AppGroup {
 }
 
 /// Why the device is locked. Precedence: bedtime > paused > chores due.
+/// A Day Pass removes "chores due", and also bedtime when the parent chose "skip bedtime tonight".
 enum LockReason: String, Codable {
     case bedtime, paused, choresDue
 }
@@ -23,6 +24,13 @@ struct FamilyState: Codable, Equatable {
     var lastReset = Date.distantPast
     var reminders: [String] = []   // shown at the bedtime warning and again at lights out
 
+    // Added later; optional so state saved by older builds still loads.
+    var pauseFrom: Date?                       // Lock In: the pause starts here (nil = already started)
+    var weekendBedtimeStart: DateComponents?   // Friday and Saturday nights; nil = same as school nights
+    var weekendBedtimeEnd: DateComponents?
+    var dayPassDate: String?                   // YYYY-MM-DD the Day Pass is for
+    var dayPassSkipsBedtime: Bool?
+
     // The kid's checklist for today (local until sent).
     var date = ""
     var doneIds: [String] = []
@@ -30,11 +38,40 @@ struct FamilyState: Codable, Equatable {
 
     /// nil means unlocked.
     func lockReason(now: Date = .now) -> LockReason? {
-        if inBedtime { return .bedtime }
-        if pausedIndefinitely { return .paused }
-        if let until = pausedUntil, until > now { return .paused }
-        if !approved { return .choresDue }
+        let pass = dayPassActive(now: now)
+        if inBedtime && !(pass && dayPassSkipsBedtime == true) { return .bedtime }
+        if pauseStarted(now: now) { return .paused }
+        if !approved && !pass { return .choresDue }
         return nil
+    }
+
+    var hasWeekendBedtime: Bool { weekendBedtimeStart != nil || weekendBedtimeEnd != nil }
+
+    func pauseStarted(now: Date = .now) -> Bool {
+        if let from = pauseFrom, from > now { return false }
+        if pausedIndefinitely { return true }
+        if let until = pausedUntil, until > now { return true }
+        return false
+    }
+
+    /// When a Lock In countdown will lock the screens, if one is running.
+    func countdownEnd(now: Date = .now) -> Date? {
+        guard let from = pauseFrom, from > now else { return nil }
+        guard pausedIndefinitely || (pausedUntil.map { $0 > from } ?? false) else { return nil }
+        return from
+    }
+
+    func dayPassActive(now: Date = .now) -> Bool { dayPassDate != nil && dayPassDate == Self.dateString(now) }
+
+    /// The Day Pass also covers tonight's bedtime (no warning, no lights-out lock until midnight).
+    func dayPassSkipsBedtime(now: Date = .now) -> Bool { dayPassActive(now: now) && dayPassSkipsBedtime == true }
+
+    static func dateString(_ d: Date) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.calendar = Calendar(identifier: .gregorian)
+        f.dateFormat = "yyyy-MM-dd"
+        return f.string(from: d)
     }
 
     /// Each morning the device starts locked until chores are approved.
