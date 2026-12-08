@@ -109,7 +109,12 @@ async function readSettings(env: Env): Promise<Settings> {
 
 /* ---------- reads ---------- */
 
-interface KidRow { id: string; name: string; bedtime_start: string; bedtime_end: string; reminders: string; pause_until: string | null; pause_indefinite: number }
+interface KidRow {
+  id: string; name: string; bedtime_start: string; bedtime_end: string;
+  weekend_bedtime_start: string | null; weekend_bedtime_end: string | null; reminders: string;
+  pause_from: string | null; pause_until: string | null; pause_indefinite: number;
+  day_pass_date: string | null; day_pass_skip_bedtime: number;
+}
 interface ChoreRow { id: string; kid_id: string; title: string; needs_photo: number; sort: number }
 interface SubRow {
   id: string; kid_id: string; date: string; items: string; status: string; note: string | null;
@@ -122,31 +127,49 @@ const subOut = (s: SubRow) => ({
   decidedBy: s.decided_by, decidedAt: s.decided_at, ai: s.ai_result ? JSON.parse(s.ai_result) : null, createdAt: s.created_at,
 });
 
+/** from = a Lock In countdown that hasn't started yet (null once locked). until = when it ends. */
 function pauseOut(k: KidRow) {
-  const until = k.pause_until && new Date(k.pause_until) > new Date() ? k.pause_until : null;
-  return { indefinite: !!k.pause_indefinite, until };
+  const now = new Date();
+  const until = k.pause_until && new Date(k.pause_until) > now ? k.pause_until : null;
+  const indefinite = !!k.pause_indefinite;
+  const on = indefinite || !!until;
+  const from = on && k.pause_from && new Date(k.pause_from) > now ? k.pause_from : null;
+  return { indefinite: on && indefinite, until, from };
 }
+
+function dayPassOut(env: Env, k: KidRow) {
+  const active = k.day_pass_date === today(env);
+  return { active, skipBedtime: active && !!k.day_pass_skip_bedtime };
+}
+
+const MAX_LOCK_IN_MINUTES = 240;
 
 async function kidView(env: Env, kidId: string) {
   const date = today(env);
   const [k, chores, day, sub] = await env.DB.batch([
     env.DB.prepare("SELECT * FROM kids WHERE id = ?").bind(kidId),
     env.DB.prepare("SELECT * FROM chores WHERE kid_id = ? AND active = 1 ORDER BY sort, created_at").bind(kidId),
-    env.DB.prepare("SELECT approved, decided_by FROM days WHERE kid_id = ? AND date = ?").bind(kidId, date),
+    env.DB.prepare("SELECT approved, decided_by, bonus_minutes FROM days WHERE kid_id = ? AND date = ?").bind(kidId, date),
     env.DB.prepare("SELECT * FROM submissions WHERE kid_id = ? AND date = ? ORDER BY created_at DESC LIMIT 1").bind(kidId, date),
   ]);
   const kid = k.results[0] as KidRow | undefined;
   if (!kid) return null;
-  const d = day.results[0] as { approved: number; decided_by: string | null } | undefined;
+  const d = day.results[0] as { approved: number; decided_by: string | null; bonus_minutes: number } | undefined;
   const s = sub.results[0] as SubRow | undefined;
   return {
-    kid: { id: kid.id, name: kid.name, bedtimeStart: kid.bedtime_start, bedtimeEnd: kid.bedtime_end, reminders: JSON.parse(kid.reminders || "[]") as string[] },
+    kid: {
+      id: kid.id, name: kid.name, bedtimeStart: kid.bedtime_start, bedtimeEnd: kid.bedtime_end,
+      weekendBedtimeStart: kid.weekend_bedtime_start, weekendBedtimeEnd: kid.weekend_bedtime_end,
+      reminders: JSON.parse(kid.reminders || "[]") as string[],
+    },
     date,
     chores: (chores.results as ChoreRow[]).map(choreOut),
     approved: !!d?.approved,
     approvedBy: d?.decided_by ?? null,
     submission: s ? subOut(s) : null,
     pause: pauseOut(kid),
+    dayPass: dayPassOut(env, kid),
+    bonusMinutes: d?.bonus_minutes ?? 0,
   };
 }
 
@@ -179,7 +202,7 @@ async function notifyKid(env: Env, kidId: string, title: string, bodyText: strin
 
 /* ---------- decisions ---------- */
 
-async function decide(env: Env, sub: SubRow, approve: boolean, by: string, note: string | null) {
+async function decide(env: Env, sub: SubRow, approve: boolean, by: string, note: string | null, bonus = 0) {
   const at = nowIso();
   const stmts = [
     env.DB.prepare("UPDATE submissions SET status = ?, note = ?, decided_by = ?, decided_at = ? WHERE id = ?")
@@ -187,15 +210,16 @@ async function decide(env: Env, sub: SubRow, approve: boolean, by: string, note:
   ];
   if (approve) {
     stmts.push(env.DB.prepare(
-      "INSERT INTO days (kid_id, date, approved, decided_by, decided_at) VALUES (?, ?, 1, ?, ?) " +
-      "ON CONFLICT(kid_id, date) DO UPDATE SET approved = 1, decided_by = excluded.decided_by, decided_at = excluded.decided_at",
-    ).bind(sub.kid_id, sub.date, by, at));
+      "INSERT INTO days (kid_id, date, approved, decided_by, decided_at, bonus_minutes) VALUES (?, ?, 1, ?, ?, ?) " +
+      "ON CONFLICT(kid_id, date) DO UPDATE SET approved = 1, decided_by = excluded.decided_by, decided_at = excluded.decided_at, " +
+      "bonus_minutes = bonus_minutes + excluded.bonus_minutes",
+    ).bind(sub.kid_id, sub.date, by, at, bonus));
   }
   await env.DB.batch(stmts);
   const kid = await env.DB.prepare("SELECT name FROM kids WHERE id = ?").bind(sub.kid_id).first<{ name: string }>();
   await notifyKid(env, sub.kid_id,
-    approve ? "Approved! Apps are unlocked." : "Sent back",
-    approve ? `${by} approved your chores.` : (note || "Take another look at your chores."));
+    approve ? (bonus ? `Approved, plus ${bonus} bonus minutes!` : "Approved! Apps are unlocked.") : "Sent back",
+    approve ? `${by} approved your chores${bonus ? " and liked your attitude" : ""}.` : (note || "Take another look at your chores."));
   if (by === "AI") {
     await notifyParents(env, `AI ${approve ? "approved" : "sent back"} ${kid?.name ?? "a kid"}'s chores`,
       note || "Tap to see the photos.", { submissionId: sub.id });
@@ -424,22 +448,69 @@ async function parentRoutes(req: Request, env: Env, ctx: ExecutionContext, dev: 
     return json(await makeCode(env, "kid", `${kid.name}'s device`, kidId));
   }
 
-  // Pause all kids, or one kid. minutes = null means "until resumed".
+  // Pause ("Lock Now" / "Lock In") all kids, or one kid.
+  //   minutes:   how long the pause lasts (omit = until resumed). At least 15 (Apple's shortest schedule).
+  //   inMinutes: lock after a countdown (omit = lock now). Up to MAX_LOCK_IN_MINUTES.
   if ((path === "/api/pause" || path === "/api/resume") && m === "POST") {
     const b = await body(req);
     const kidId = str(b.kidId, 40) || null;
     const where = kidId ? "WHERE id = ?" : "";
     const binds = kidId ? [kidId] : [];
+    let msg: [string, string];
     if (path === "/api/resume") {
-      await env.DB.prepare(`UPDATE kids SET pause_until = NULL, pause_indefinite = 0 ${where}`).bind(...binds).run();
-    } else if (typeof b.minutes === "number" && b.minutes > 0) {
-      const until = new Date(Date.now() + Math.max(15, Math.min(b.minutes, 720)) * 60_000).toISOString();
-      await env.DB.prepare(`UPDATE kids SET pause_until = ?, pause_indefinite = 0 ${where}`).bind(until, ...binds).run();
+      await env.DB.prepare(`UPDATE kids SET pause_from = NULL, pause_until = NULL, pause_indefinite = 0 ${where}`).bind(...binds).run();
+      msg = ["Screens are back", "Pause is over."];
     } else {
-      await env.DB.prepare(`UPDATE kids SET pause_until = NULL, pause_indefinite = 1 ${where}`).bind(...binds).run();
+      const delay = typeof b.inMinutes === "number" && b.inMinutes > 0 ? Math.min(Math.round(b.inMinutes), MAX_LOCK_IN_MINUTES) : 0;
+      const start = new Date(Date.now() + delay * 60_000);
+      const from = delay ? start.toISOString() : null;
+      const timed = typeof b.minutes === "number" && b.minutes > 0;
+      const until = timed ? new Date(start.getTime() + Math.max(15, Math.min(b.minutes as number, 720)) * 60_000).toISOString() : null;
+      await env.DB.prepare(`UPDATE kids SET pause_from = ?, pause_until = ?, pause_indefinite = ? ${where}`)
+        .bind(from, until, timed ? 0 : 1, ...binds).run();
+      msg = delay
+        ? [`Screens lock in ${delay} minutes`, `${dev.name} set a countdown. Save your game and start wrapping up.`]
+        : ["Screens paused", `${dev.name} paused screens for family time.`];
     }
     const kids = (await env.DB.prepare(`SELECT id FROM kids ${where}`).bind(...binds).all<{ id: string }>()).results;
-    const msg = path === "/api/resume" ? ["Screens are back", "Pause is over."] : ["Screens paused", `${dev.name} paused screens for family time.`];
+    ctx.waitUntil(Promise.all(kids.map((k) => notifyKid(env, k.id, msg[0], msg[1]))));
+    return json(await familyView(env));
+  }
+
+  // Add time to a Lock In countdown that hasn't run out yet (the "+5m" button).
+  if (path === "/api/pause/extend" && m === "POST") {
+    const b = await body(req);
+    const kidId = str(b.kidId, 40) || null;
+    const add = (typeof b.minutes === "number" && b.minutes > 0 ? Math.min(Math.round(b.minutes), 60) : 5) * 60_000;
+    const rows = (await env.DB.prepare(`SELECT * FROM kids ${kidId ? "WHERE id = ?" : ""}`).bind(...(kidId ? [kidId] : [])).all<KidRow>()).results;
+    const changed: string[] = [];
+    for (const k of rows) {
+      const p = pauseOut(k);
+      if (!p.from) continue;
+      const from = new Date(new Date(p.from).getTime() + add);
+      if (from.getTime() - Date.now() > MAX_LOCK_IN_MINUTES * 60_000) continue;
+      const until = p.until ? new Date(new Date(p.until).getTime() + add).toISOString() : null;
+      await env.DB.prepare("UPDATE kids SET pause_from = ?, pause_until = ? WHERE id = ?").bind(from.toISOString(), until, k.id).run();
+      changed.push(k.id);
+    }
+    if (!changed.length) return fail(409, "There's no countdown running.");
+    ctx.waitUntil(Promise.all(changed.map((id) => notifyKid(env, id, `${add / 60_000} more minutes`, `${dev.name} added time before screens lock.`))));
+    return json(await familyView(env));
+  }
+
+  // Day Pass: no chores needed today, for one kid or everyone. skipBedtime also skips tonight's bedtime.
+  if (path === "/api/day-pass" && m === "POST") {
+    const b = await body(req);
+    const kidId = str(b.kidId, 40) || null;
+    const where = kidId ? "WHERE id = ?" : "";
+    const binds = kidId ? [kidId] : [];
+    const cancel = b.cancel === true;
+    await env.DB.prepare(`UPDATE kids SET day_pass_date = ?, day_pass_skip_bedtime = ? ${where}`)
+      .bind(cancel ? null : today(env), !cancel && b.skipBedtime === true ? 1 : 0, ...binds).run();
+    const kids = (await env.DB.prepare(`SELECT id FROM kids ${where}`).bind(...binds).all<{ id: string }>()).results;
+    const msg = cancel
+      ? ["Day Pass ended", "Chores are back on for today."]
+      : ["Day Pass!", b.skipBedtime === true ? "No chores today, and no bedtime lock tonight." : "No chores needed today."];
     ctx.waitUntil(Promise.all(kids.map((k) => notifyKid(env, k.id, msg[0], msg[1]))));
     return json(await familyView(env));
   }
@@ -452,6 +523,13 @@ async function parentRoutes(req: Request, env: Env, ctx: ExecutionContext, dev: 
     if (typeof b.name === "string" && str(b.name, 40)) await env.DB.prepare("UPDATE kids SET name = ? WHERE id = ?").bind(str(b.name, 40), mm[1]).run();
     if (typeof b.bedtimeStart === "string" && HHMM.test(b.bedtimeStart)) await env.DB.prepare("UPDATE kids SET bedtime_start = ? WHERE id = ?").bind(b.bedtimeStart, mm[1]).run();
     if (typeof b.bedtimeEnd === "string" && HHMM.test(b.bedtimeEnd)) await env.DB.prepare("UPDATE kids SET bedtime_end = ? WHERE id = ?").bind(b.bedtimeEnd, mm[1]).run();
+    // Weekend (Friday and Saturday nights). null = same as school nights.
+    for (const [field, col] of [["weekendBedtimeStart", "weekend_bedtime_start"], ["weekendBedtimeEnd", "weekend_bedtime_end"]] as const) {
+      const v = b[field];
+      if (v === null || (typeof v === "string" && HHMM.test(v))) {
+        await env.DB.prepare(`UPDATE kids SET ${col} = ? WHERE id = ?`).bind(v, mm[1]).run();
+      }
+    }
     if (Array.isArray(b.reminders)) {
       const list = b.reminders.map((r) => str(r, 80)).filter(Boolean).slice(0, 12);
       await env.DB.prepare("UPDATE kids SET reminders = ? WHERE id = ?").bind(JSON.stringify(list), mm[1]).run();
@@ -506,7 +584,8 @@ async function parentRoutes(req: Request, env: Env, ctx: ExecutionContext, dev: 
     if (sub.status !== "pending") return fail(409, `Already ${sub.status === "approved" ? "approved" : "sent back"} by ${sub.decided_by}.`);
     const approve = b.decision === "approve";
     if (!approve && b.decision !== "send_back") return fail(400, "decision must be approve or send_back");
-    await decide(env, sub, approve, dev.name, str(b.note, 300) || null);
+    const bonus = approve && typeof b.bonusMinutes === "number" && b.bonusMinutes > 0 ? Math.min(Math.round(b.bonusMinutes), 60) : 0;
+    await decide(env, sub, approve, dev.name, str(b.note, 300) || null, bonus);
     return json(await kidView(env, sub.kid_id));
   }
 

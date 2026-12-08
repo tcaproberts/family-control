@@ -16,9 +16,23 @@ struct KidHomeView: View {
         NavigationStack {
             List {
                 Section {
-                    StatusBanner(reason: model.state.lockReason(), pendingText: pendingText)
+                    StatusBanner(reason: model.state.lockReason(), pendingText: pendingText,
+                                 dayPass: model.state.dayPassActive())
                         .listRowInsets(EdgeInsets())
                         .listRowBackground(Color.clear)
+                    if let end = model.state.countdownEnd() {
+                        HStack {
+                            Label("Screens lock in", systemImage: "timer")
+                            Spacer()
+                            Text(timerInterval: Date.now...max(end, .now), countsDown: true)
+                                .monospacedDigit().bold()
+                        }
+                        .foregroundStyle(.orange)
+                    }
+                    if let bonus = model.kidState?.bonusMinutes, bonus > 0 {
+                        Label("+\(bonus) bonus minutes for a great attitude!", systemImage: "star.fill")
+                            .foregroundStyle(.yellow)
+                    }
                 }
 
                 if let sub = submission, sub.status == "sent_back", let note = sub.note {
@@ -35,10 +49,12 @@ struct KidHomeView: View {
                         ChoreRow(chore: chore, onCamera: { cameraFor = chore })
                     }
                 }
-                .disabled(model.state.approved || submission?.status == "pending")
+                .disabled(model.state.approved || model.state.dayPassActive() || submission?.status == "pending")
 
                 Section {
-                    if model.state.approved {
+                    if model.state.dayPassActive() && !model.state.approved {
+                        Label("Day Pass: no chores needed today", systemImage: "ticket.fill").foregroundStyle(.purple)
+                    } else if model.state.approved {
                         Label("Approved\(model.kidState?.approvedBy.map { " by \($0)" } ?? "")", systemImage: "hand.thumbsup.fill")
                             .foregroundStyle(.green)
                     } else if submission?.status == "pending" {

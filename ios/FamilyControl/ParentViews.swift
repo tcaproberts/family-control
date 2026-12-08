@@ -15,6 +15,16 @@ struct ParentHomeView: View {
                         .listRowBackground(Color.clear)
                 }
 
+                Section {
+                    if model.anyDayPass {
+                        Button("End Day Pass for everyone", role: .destructive) { Task { await model.endDayPass() } }
+                    } else {
+                        DayPassMenu(title: "Day Pass for everyone", kidId: nil)
+                    }
+                } footer: {
+                    Text("For sick days, trips, and special days: no chores needed today. Chores and limits come back tomorrow.")
+                }
+
                 if !model.pendingRequests.isEmpty {
                     Section("Waiting for you") {
                         ForEach(model.pendingRequests, id: \.1.id) { kid, sub in
@@ -77,6 +87,10 @@ struct KidRow: View {
     var body: some View {
         let (text, color): (String, Color) = {
             if view.pause.isActive { return ("Paused", .orange) }
+            if view.pause.isCountingDown, let at = view.pause.fromDate {
+                return ("Locks at \(at.formatted(date: .omitted, time: .shortened))", .orange)
+            }
+            if view.dayPass?.active == true { return ("Day Pass", .purple) }
             if view.approved { return ("Unlocked", .green) }
             if view.submission?.status == "pending" { return ("Waiting for you", .blue) }
             if view.submission?.status == "sent_back" { return ("Sent back", .orange) }
@@ -92,12 +106,40 @@ struct KidRow: View {
     }
 }
 
+/// Lock Now, Lock In (a countdown), and the controls for a running countdown or pause.
 struct PauseBar: View {
     @EnvironmentObject var model: AppModel
+    @State private var askCustom = false
+    @State private var customMinutes = ""
 
     var body: some View {
         VStack(spacing: 10) {
-            if model.anyPaused {
+            if let end = model.countdownEnd {
+                VStack(spacing: 4) {
+                    Text("Screens lock in").font(.subheadline)
+                    Text(timerInterval: Date.now...max(end, .now), countsDown: true)
+                        .font(.system(size: 40, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                }
+                .frame(maxWidth: .infinity)
+                .padding()
+                .background(.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 14))
+                HStack {
+                    Button {
+                        Task { await model.extendCountdown() }
+                    } label: {
+                        Label("+5 min", systemImage: "plus.circle.fill").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    Button(role: .destructive) {
+                        Task { await model.resume() }
+                    } label: {
+                        Label("Cancel", systemImage: "xmark.circle.fill").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                }
+                .controlSize(.large)
+            } else if model.anyPaused {
                 Button {
                     Task { await model.resume() }
                 } label: {
@@ -107,19 +149,61 @@ struct PauseBar: View {
                 .tint(.green)
                 .controlSize(.large)
             } else {
-                Menu {
-                    Button("30 minutes") { Task { await model.pause(minutes: 30) } }
-                    Button("1 hour") { Task { await model.pause(minutes: 60) } }
-                    Button("Until I resume") { Task { await model.pause(minutes: nil) } }
-                } label: {
-                    Label("Pause all screens", systemImage: "pause.circle.fill")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity)
-                        .padding()
-                        .background(.orange, in: RoundedRectangle(cornerRadius: 14))
-                        .foregroundStyle(.white)
+                HStack(spacing: 10) {
+                    Menu {
+                        Button("For 30 minutes") { Task { await model.pause(minutes: 30) } }
+                        Button("For 1 hour") { Task { await model.pause(minutes: 60) } }
+                        Button("Until I resume") { Task { await model.pause(minutes: nil) } }
+                    } label: {
+                        tile("Lock Now", "lock.fill", .red)
+                    }
+                    Menu {
+                        ForEach([5, 10, 15, 30], id: \.self) { m in
+                            Button("In \(m) minutes") { Task { await model.pause(minutes: nil, inMinutes: m) } }
+                        }
+                        Button("Custom…") { askCustom = true }
+                    } label: {
+                        tile("Lock In…", "timer", .orange)
+                    }
                 }
             }
+        }
+        .alert("Lock in how many minutes?", isPresented: $askCustom) {
+            TextField("Minutes", text: $customMinutes).keyboardType(.numberPad)
+            Button("Start") {
+                if let m = Int(customMinutes), m > 0 { Task { await model.pause(minutes: nil, inMinutes: min(m, 240)) } }
+                customMinutes = ""
+            }
+            Button("Cancel", role: .cancel) { customMinutes = "" }
+        } message: {
+            Text("Kids get a warning now and 1 minute before. Screens stay locked until you resume.")
+        }
+    }
+
+    private func tile(_ title: String, _ symbol: String, _ color: Color) -> some View {
+        VStack(spacing: 6) {
+            Image(systemName: symbol).font(.title2)
+            Text(title).font(.headline)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 14)
+        .background(color, in: RoundedRectangle(cornerRadius: 14))
+        .foregroundStyle(.white)
+    }
+}
+
+/// Day Pass: no chores today, optionally no bedtime tonight.
+struct DayPassMenu: View {
+    @EnvironmentObject var model: AppModel
+    let title: String
+    let kidId: String?
+
+    var body: some View {
+        Menu {
+            Button("No chores today") { Task { await model.dayPass(kidId: kidId, skipBedtime: false) } }
+            Button("No chores, and skip bedtime tonight") { Task { await model.dayPass(kidId: kidId, skipBedtime: true) } }
+        } label: {
+            Label(title, systemImage: "ticket.fill").foregroundStyle(.purple)
         }
     }
 }
@@ -166,6 +250,14 @@ struct RequestView: View {
                     } label: {
                         Label("Approve and unlock", systemImage: "hand.thumbsup.fill")
                     }
+                    Button {
+                        Task {
+                            await model.decide(sub, approve: true, bonus: AppModel.bonusMinutes)
+                            dismiss()
+                        }
+                    } label: {
+                        Label("Approve +\(AppModel.bonusMinutes) min for a great attitude", systemImage: "star.fill")
+                    }
                     Button(role: .destructive) {
                         askNote = true
                     } label: {
@@ -208,6 +300,9 @@ struct KidDetailView: View {
     @State private var newNeedsPhoto = false
     @State private var bedStart = Date()
     @State private var bedEnd = Date()
+    @State private var weekendDifferent = false
+    @State private var wkStart = Date()
+    @State private var wkEnd = Date()
     @State private var code: CodeResponse?
     @State private var reminders: [String] = []
     @State private var newReminder = ""
@@ -227,10 +322,29 @@ struct KidDetailView: View {
                     } else {
                         Button("Unlock now (no chores needed)") { Task { await model.setLocked(v.kid, locked: false) } }
                     }
-                    if v.pause.isActive {
-                        Button("Resume \(v.kid.name)'s screens") { Task { await model.resume(kidId: v.id) } }
+                    if v.pause.isActive || v.pause.isCountingDown {
+                        Button(v.pause.isCountingDown ? "Cancel the countdown" : "Resume \(v.kid.name)'s screens") {
+                            Task { await model.resume(kidId: v.id) }
+                        }
+                        if v.pause.isCountingDown {
+                            Button("Add 5 minutes") { Task { await model.extendCountdown(kidId: v.id) } }
+                        }
                     } else {
-                        Button("Pause \(v.kid.name) for 30 minutes") { Task { await model.pause(minutes: 30, kidId: v.id) } }
+                        Menu("Lock \(v.kid.name)…") {
+                            Button("Now, for 30 minutes") { Task { await model.pause(minutes: 30, kidId: v.id) } }
+                            Button("Now, until I resume") { Task { await model.pause(minutes: nil, kidId: v.id) } }
+                            ForEach([5, 10, 15, 30], id: \.self) { m in
+                                Button("In \(m) minutes") { Task { await model.pause(minutes: nil, inMinutes: m, kidId: v.id) } }
+                            }
+                        }
+                    }
+                    if v.dayPass?.active == true {
+                        Button("End \(v.kid.name)'s Day Pass", role: .destructive) { Task { await model.endDayPass(kidId: v.id) } }
+                    } else {
+                        DayPassMenu(title: "Day Pass for \(v.kid.name)", kidId: v.id)
+                    }
+                    if let bonus = v.bonusMinutes, bonus > 0 {
+                        Label("\(bonus) bonus minutes today", systemImage: "star.fill").foregroundStyle(.yellow)
                     }
                 }
 
@@ -268,11 +382,14 @@ struct KidDetailView: View {
                 Section {
                     DatePicker("Lights out", selection: $bedStart, displayedComponents: .hourAndMinute)
                     DatePicker("Unlock time", selection: $bedEnd, displayedComponents: .hourAndMinute)
-                    Button("Save bedtime") {
-                        Task { await model.setBedtime(kidId: kidId, start: hhmm(bedStart), end: hhmm(bedEnd), reminders: reminders) }
+                    Toggle("Different on weekends", isOn: $weekendDifferent)
+                    if weekendDifferent {
+                        DatePicker("Fri & Sat lights out", selection: $wkStart, displayedComponents: .hourAndMinute)
+                        DatePicker("Sat & Sun unlock time", selection: $wkEnd, displayedComponents: .hourAndMinute)
                     }
+                    Button("Save bedtime") { Task { await saveBedtime() } }
                 } header: {
-                    Text("Bedtime")
+                    Text(weekendDifferent ? "Bedtime: school nights (Sun–Thu)" : "Bedtime")
                 } footer: {
                     Text("A warning shows \(Schedules.windDownMinutes) minutes before lights out. In the morning, apps stay locked until chores are approved.")
                 }
@@ -289,9 +406,7 @@ struct KidDetailView: View {
                         }
                         .disabled(newReminder.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
-                    Button("Save reminders") {
-                        Task { await model.setBedtime(kidId: kidId, start: hhmm(bedStart), end: hhmm(bedEnd), reminders: reminders) }
-                    }
+                    Button("Save reminders") { Task { await saveBedtime() } }
                 } header: {
                     Text("Bedtime reminders")
                 } footer: {
@@ -313,10 +428,18 @@ struct KidDetailView: View {
             if let v = view {
                 bedStart = date(v.kid.bedtimeStart ?? "20:30")
                 bedEnd = date(v.kid.bedtimeEnd ?? "06:30")
+                weekendDifferent = v.kid.weekendBedtimeStart != nil || v.kid.weekendBedtimeEnd != nil
+                wkStart = date(v.kid.weekendBedtimeStart ?? v.kid.bedtimeStart ?? "20:30")
+                wkEnd = date(v.kid.weekendBedtimeEnd ?? v.kid.bedtimeEnd ?? "06:30")
                 reminders = v.kid.reminders ?? []
             }
         }
         .sheet(item: $code) { c in CodeSheet(code: c, title: "Pair \(view?.kid.name ?? "a kid")'s device") }
+    }
+
+    private func saveBedtime() async {
+        await model.setBedtime(kidId: kidId, start: hhmm(bedStart), end: hhmm(bedEnd),
+                               weekend: weekendDifferent ? (hhmm(wkStart), hhmm(wkEnd)) : nil, reminders: reminders)
     }
 
     private func hhmm(_ d: Date) -> String {
