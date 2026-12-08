@@ -121,6 +121,9 @@ final class AppModel: ObservableObject {
                 lastError = nil
             } catch { lastError = error.localizedDescription }
             state = s
+            // Apply the locks even when nothing changed in memory: the Monitor extension or a
+            // background wake may have left the shields out of step with the saved state.
+            Shields.apply(s)
         case nil:
             break
         }
@@ -356,8 +359,10 @@ final class AppModel: ObservableObject {
 
     func registerForPush() {
         Task {
-            let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) ?? false
-            if granted { UIApplication.shared.registerForRemoteNotifications() }
+            _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
+            // Register even if notifications were declined: silent pushes still wake the app,
+            // which is how a kid's phone hears about Lock Now, approvals, and bedtime changes.
+            UIApplication.shared.registerForRemoteNotifications()
         }
     }
 
