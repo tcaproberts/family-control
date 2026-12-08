@@ -167,6 +167,9 @@ final class AppModel: ObservableObject {
             s.weekendBedtimeStart = wa
             s.weekendBedtimeEnd = wb
             if authStatus == .approved { try? Schedules.startBedtime(s) }
+            // Restarting the schedules never calls the Monitor's intervalDidEnd, so a bedtime
+            // moved later would leave the screens locked until morning. Match the new window now.
+            s.inBedtime = s.isBedtime()
         }
         if let r = k.kid.reminders, r != s.reminders { s.reminders = r }
         // A sent-back request clears the photos that need retaking.

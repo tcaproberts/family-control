@@ -66,6 +66,25 @@ struct FamilyState: Codable, Equatable {
     /// The Day Pass also covers tonight's bedtime (no warning, no lights-out lock until midnight).
     func dayPassSkipsBedtime(now: Date = .now) -> Bool { dayPassActive(now: now) && dayPassSkipsBedtime == true }
 
+    /// Whether `now` falls inside a bedtime window, using the same nights as `Schedules.startBedtime`
+    /// (a window may cross midnight, and Friday and Saturday nights may differ).
+    func isBedtime(now: Date = .now, calendar: Calendar = .current) -> Bool {
+        func minutes(_ c: DateComponents) -> Int { (c.hour ?? 0) * 60 + (c.minute ?? 0) }
+        func window(night: Int) -> (start: Int, end: Int) {
+            let weekend = hasWeekendBedtime && Schedules.weekendNights.contains(night)
+            return (minutes(weekend ? (weekendBedtimeStart ?? bedtimeStart) : bedtimeStart),
+                    minutes(weekend ? (weekendBedtimeEnd ?? bedtimeEnd) : bedtimeEnd))
+        }
+        let c = calendar.dateComponents([.hour, .minute, .weekday], from: now)
+        let m = minutes(c), today = c.weekday ?? 1, yesterday = (today + 5) % 7 + 1
+        let tonight = window(night: today)
+        if tonight.start != tonight.end {
+            if tonight.start < tonight.end ? (m >= tonight.start && m < tonight.end) : m >= tonight.start { return true }
+        }
+        let lastNight = window(night: yesterday)
+        return lastNight.end < lastNight.start && m < lastNight.end   // last night's window, after midnight
+    }
+
     static func dateString(_ d: Date) -> String {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
