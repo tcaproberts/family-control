@@ -363,20 +363,23 @@ struct KidDetailView: View {
                     .onDelete { idx in
                         for i in idx { Task { await model.deleteChore(v.chores[i]) } }
                     }
-                    TextField("Add a chore", text: $newChore)
-                    Toggle("Needs a photo", isOn: $newNeedsPhoto)
-                    Button("Add chore") {
-                        let t = newChore
-                        newChore = ""
-                        Task { await model.addChore(kidId: kidId, title: t, needsPhoto: newNeedsPhoto) }
-                    }
-                    .disabled(newChore.trimmingCharacters(in: .whitespaces).isEmpty)
                 } header: {
                     Text("Chores")
                 } footer: {
                     Text(model.family?.settings.photoProof == true
                          ? "Swipe left to delete. The switch sets whether a chore needs a photo."
                          : "Photo proof is off in Settings, so no photos are asked for right now.")
+                }
+
+                Section("New chore") {
+                    TextField("Chore name", text: $newChore)
+                        .submitLabel(.done)
+                        .onSubmit(addChore)
+                    Toggle("Needs a photo", isOn: $newNeedsPhoto)
+                }
+                Section {
+                    ActionButton(title: "Add chore", systemImage: "plus.circle.fill", action: addChore)
+                        .disabled(newChore.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
 
                 Section {
@@ -387,34 +390,34 @@ struct KidDetailView: View {
                         DatePicker("Fri & Sat lights out", selection: $wkStart, displayedComponents: .hourAndMinute)
                         DatePicker("Sat & Sun unlock time", selection: $wkEnd, displayedComponents: .hourAndMinute)
                     }
-                    Button("Save bedtime") { Task { await saveBedtime() } }
                 } header: {
                     Text(weekendDifferent ? "Bedtime: school nights (Sun–Thu)" : "Bedtime")
                 } footer: {
                     Text("A warning shows \(Schedules.windDownMinutes) minutes before lights out. In the morning, apps stay locked until chores are approved.")
                 }
+                Section {
+                    ActionButton(title: "Save bedtime", systemImage: "moon.fill") { Task { await saveBedtime() } }
+                }
 
                 Section {
                     ForEach(reminders, id: \.self) { Text($0) }
                         .onDelete { reminders.remove(atOffsets: $0) }
-                    HStack {
-                        TextField("Add (e.g. Brush your teeth)", text: $newReminder)
-                        Button("Add") {
-                            let t = newReminder.trimmingCharacters(in: .whitespaces)
-                            if !t.isEmpty { reminders.append(t) }
-                            newReminder = ""
-                        }
-                        .disabled(newReminder.trimmingCharacters(in: .whitespaces).isEmpty)
-                    }
-                    Button("Save reminders") { Task { await saveBedtime() } }
+                    TextField("New reminder (e.g. Brush your teeth)", text: $newReminder)
+                        .submitLabel(.done)
+                        .onSubmit(addReminder)
                 } header: {
                     Text("Bedtime reminders")
                 } footer: {
                     Text("Sent with the \(Schedules.windDownMinutes)-minute warning and again at lights out. Swipe left to remove one.")
                 }
+                Section {
+                    ActionButton(title: "Add reminder", systemImage: "plus.circle", prominent: false, action: addReminder)
+                        .disabled(newReminder.trimmingCharacters(in: .whitespaces).isEmpty)
+                    ActionButton(title: "Save reminders", systemImage: "bell.fill") { Task { await saveBedtime() } }
+                }
 
                 Section {
-                    Button("Add a device for \(v.kid.name)") {
+                    ActionButton(title: "Add a device for \(v.kid.name)", systemImage: "iphone.badge.plus", prominent: false) {
                         Task { code = await model.makeCode(kidId: kidId) }
                     }
                 } footer: {
@@ -435,6 +438,19 @@ struct KidDetailView: View {
             }
         }
         .sheet(item: $code) { c in CodeSheet(code: c, title: "Pair \(view?.kid.name ?? "a kid")'s device") }
+    }
+
+    private func addChore() {
+        let t = newChore.trimmingCharacters(in: .whitespaces)
+        guard !t.isEmpty else { return }
+        newChore = ""
+        Task { await model.addChore(kidId: kidId, title: t, needsPhoto: newNeedsPhoto) }
+    }
+
+    private func addReminder() {
+        let t = newReminder.trimmingCharacters(in: .whitespaces)
+        if !t.isEmpty { reminders.append(t) }
+        newReminder = ""
     }
 
     private func saveBedtime() async {
@@ -512,16 +528,18 @@ struct ParentSettingsView: View {
                 }
 
                 Section {
-                    Button("Save") { Task { await model.saveSettings(settings) } }
+                    ActionButton(title: "Save settings", systemImage: "checkmark") { Task { await model.saveSettings(settings) } }
                 }
 
                 Section {
                     TextField("Name (e.g. Rachelle)", text: $parentName)
-                    Button("Add a parent phone") {
-                        Task { code = await model.makeCode(kidId: nil, parentName: parentName.isEmpty ? "Parent" : parentName) }
-                    }
                 } header: {
                     Text("Parents")
+                }
+                Section {
+                    ActionButton(title: "Add a parent phone", systemImage: "person.badge.plus", prominent: false) {
+                        Task { code = await model.makeCode(kidId: nil, parentName: parentName.isEmpty ? "Parent" : parentName) }
+                    }
                 }
 
                 Section {
