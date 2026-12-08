@@ -1,0 +1,202 @@
+import FamilyControls
+import SwiftUI
+
+struct KidHomeView: View {
+    @EnvironmentObject var model: AppModel
+    @State private var cameraFor: ChoreDTO?
+    @State private var showSettings = false
+
+    private var submission: Submission? { model.kidState?.submission }
+
+    private var pendingText: String? {
+        submission?.status == "pending" ? "Waiting for a parent" : nil
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    StatusBanner(reason: model.state.lockReason(), pendingText: pendingText)
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                }
+
+                if let sub = submission, sub.status == "sent_back", let note = sub.note {
+                    Section("Sent back") {
+                        Label(note, systemImage: "arrow.uturn.backward.circle.fill").foregroundStyle(.orange)
+                    }
+                }
+
+                Section("Today's chores") {
+                    if model.kidState?.chores.isEmpty ?? true {
+                        Text("No chores yet. A parent adds them in their app.").foregroundStyle(.secondary)
+                    }
+                    ForEach(model.kidState?.chores ?? []) { chore in
+                        ChoreRow(chore: chore, onCamera: { cameraFor = chore })
+                    }
+                }
+                .disabled(model.state.approved || submission?.status == "pending")
+
+                Section {
+                    if model.state.approved {
+                        Label("Approved\(model.kidState?.approvedBy.map { " by \($0)" } ?? "")", systemImage: "hand.thumbsup.fill")
+                            .foregroundStyle(.green)
+                    } else if submission?.status == "pending" {
+                        Label("Sent. Waiting for a parent.", systemImage: "hourglass")
+                    } else {
+                        Button {
+                            Task { await model.submit() }
+                        } label: {
+                            if model.busy { ProgressView() } else { Text("Send to a parent") }
+                        }
+                        .disabled(!model.readyToSend || model.busy)
+                    }
+                }
+
+                if let err = model.lastError {
+                    Section { Text(err).foregroundStyle(.red) }
+                }
+            }
+            .navigationTitle(model.kidState?.kid.name ?? "Family Control")
+            .refreshable { await model.refresh() }
+            .toolbar {
+                Button {
+                    showSettings = true
+                } label: {
+                    Label("Parent settings", systemImage: "gearshape")
+                }
+            }
+            .sheet(item: $cameraFor) { chore in
+                CameraPicker { img in Task { await model.attachPhoto(img, to: chore) } }
+                    .ignoresSafeArea()
+            }
+            .sheet(isPresented: $showSettings) { KidDeviceSettingsGate() }
+        }
+    }
+}
+
+struct ChoreRow: View {
+    @EnvironmentObject var model: AppModel
+    let chore: ChoreDTO
+    let onCamera: () -> Void
+
+    var body: some View {
+        let done = model.isDone(chore)
+        let needsPhoto = model.photoNeeded(chore)
+        let photoKey = model.state.photoKeys[chore.id]
+        HStack {
+            Button {
+                if needsPhoto && photoKey == nil { onCamera() } else { model.toggle(chore) }
+            } label: {
+                Label(chore.title, systemImage: done ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(done ? .green : .primary)
+            }
+            .buttonStyle(.plain)
+            Spacer()
+            if needsPhoto {
+                if model.uploading.contains(chore.id) {
+                    ProgressView()
+                } else if let photoKey {
+                    RemotePhoto(key: photoKey)
+                        .frame(width: 44, height: 44)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .onTapGesture(perform: onCamera)
+                } else {
+                    Button(action: onCamera) {
+                        Label("Photo", systemImage: "camera.fill")
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Parent settings on the kid's device (PIN)
+
+struct KidDeviceSettingsGate: View {
+    @EnvironmentObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var pin = ""
+    @State private var unlocked = false
+    @State private var wrong = false
+
+    var body: some View {
+        if unlocked {
+            KidDeviceSettings()
+        } else {
+            NavigationStack {
+                Form {
+                    Section {
+                        SecureField(model.hasPin ? "Parent PIN" : "Create a parent PIN (4+ digits)", text: $pin)
+                            .keyboardType(.numberPad)
+                        if wrong { Text("Wrong PIN").foregroundStyle(.red) }
+                    } footer: {
+                        Text(model.hasPin ? "" : "Pick a PIN the kids don't know. It protects the app list on this device.")
+                    }
+                    Button(model.hasPin ? "Unlock" : "Save PIN") {
+                        if !model.hasPin {
+                            guard pin.count >= 4 else { return }
+                            model.setPin(pin)
+                            unlocked = true
+                        } else if model.checkPin(pin) {
+                            unlocked = true
+                        } else {
+                            wrong = true
+                            pin = ""
+                        }
+                    }
+                }
+                .navigationTitle("Parent settings")
+                .toolbar { Button("Close") { dismiss() } }
+            }
+        }
+    }
+}
+
+struct KidDeviceSettings: View {
+    @EnvironmentObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var showPicker = false
+    @State private var confirmUnpair = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Picker("When locked", selection: $model.lockMode) {
+                        Text("Block chosen apps").tag(LockMode.blockChosen)
+                        Text("Allow only chosen").tag(LockMode.allowOnlyChosen)
+                    }
+                    .pickerStyle(.segmented)
+                    Button(model.lockMode == .blockChosen ? "Choose apps to block" : "Choose apps to allow") { showPicker = true }
+                    let s = model.selection
+                    Text("\(s.applicationTokens.count) apps, \(s.categoryTokens.count) categories, \(s.webDomainTokens.count) websites")
+                        .foregroundStyle(.secondary)
+                } header: {
+                    Text("What gets locked on this device")
+                } footer: {
+                    Text(model.lockMode == .blockChosen
+                         ? "Only the apps you pick are locked. Leave Messages, school apps, and medical apps (like Loop or Dexcom) unchecked."
+                         : "Everything is locked except the apps you pick. Pick Loop, Dexcom, Messages, and any others to keep open. Phone, Settings, and emergency calls always work.")
+                }
+                Section {
+                    Button("Unpair this device", role: .destructive) { confirmUnpair = true }
+                } footer: {
+                    Text("Removes this device from Family Control and unlocks everything.")
+                }
+            }
+            .navigationTitle("This device")
+            .toolbar { Button("Done") { dismiss() } }
+            .familyActivityPicker(isPresented: $showPicker, selection: $model.selection)
+            .confirmationDialog("Unpair this device?", isPresented: $confirmUnpair, titleVisibility: .visible) {
+                Button("Unpair", role: .destructive) {
+                    Task {
+                        await model.unpair()
+                        dismiss()
+                    }
+                }
+            }
+        }
+    }
+}

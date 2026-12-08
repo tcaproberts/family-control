@@ -1,0 +1,22 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "family-control",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "d1_databases": [
+    { "binding": "DB", "database_name": "family-control", "database_id": "adc05bc5-6a68-441d-a7f0-8d70ce301d8f", "migrations_dir": "migrations" }
+  ],
+  "kv_namespaces": [{ "binding": "PHOTOS", "id": "f9e448dce64a4724952e3d72007ed840" }],
+  "triggers": { "crons": ["* * * * *"] },
+  "routes": [{ "pattern": "family.sugarwatch.net", "custom_domain": true }],
+  "vars": {
+    "TZ": "America/New_York",
+    "APNS_TOPIC": "net.sugarwatch.familycontrol",
+    "GEMINI_MODEL": "gemini-flash-latest"
+  },
+  "observability": { "enabled": true }
+  // Secrets (set with `npx wrangler secret put NAME`; never committed):
+  //   SETUP_TOKEN    used once from the laptop (scripts/pair-parent.sh) to pair a parent phone
+  //   APNS_KEY_P8    Apple Push Notifications key (.p8 contents), plus APNS_KEY_ID and APNS_TEAM_ID
+  //   GEMINI_API_KEY Gemini API key on a billing-linked project (for AI photo review)
+}

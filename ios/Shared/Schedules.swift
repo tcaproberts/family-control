@@ -22,13 +22,14 @@ enum Schedules {
             intervalEnd: state.bedtimeStart, repeats: true))
     }
 
-    static func startPause(minutes: Int, now: Date = .now) throws {
+    /// Ends a timed pause on the device even if the app is closed. Apple's minimum is 15 minutes.
+    static func startPause(until end: Date, now: Date = .now) throws {
         center.stopMonitoring([.pause])
         let cal = Calendar.current
-        let end = now.addingTimeInterval(TimeInterval(max(minutes, 15) * 60))
+        let safeEnd = max(end, now.addingTimeInterval(15 * 60))
         try center.startMonitoring(.pause, during: DeviceActivitySchedule(
             intervalStart: cal.dateComponents([.hour, .minute, .second], from: now),
-            intervalEnd: cal.dateComponents([.hour, .minute, .second], from: end),
+            intervalEnd: cal.dateComponents([.hour, .minute, .second], from: safeEnd),
             repeats: false))
     }
 

@@ -26,6 +26,12 @@ targets:
         com.apple.developer.family-controls: true
         com.apple.security.application-groups: [group.net.sugarwatch.familycontrol]
         aps-environment: development
+    info:
+      path: FamilyControl/Info.plist
+      properties:
+        UIBackgroundModes: [remote-notification]
+        NSCameraUsageDescription: Take a photo to show a chore is done.
+        NSFaceIDUsageDescription: Face ID keeps the parent controls private.
     scheme: {}
     settings:
       base:
