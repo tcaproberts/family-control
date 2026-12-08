@@ -7,6 +7,12 @@ on:
   pull_request:
     paths: ["ios/**", ".github/workflows/ios.yml"]
   workflow_dispatch:
+    inputs:
+      target:
+        description: "device = .ipa for USB install; testflight = upload to App Store Connect"
+        type: choice
+        options: [device, testflight]
+        default: device
 
 concurrency:
   group: ios-${{ github.ref }}
@@ -20,6 +26,8 @@ jobs:
       ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
       ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
       APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      # Pushes to main go to TestFlight; manual runs choose.
+      TARGET: ${{ github.event_name == 'push' && 'testflight' || inputs.target || 'device' }}
     defaults:
       run:
         working-directory: ios
@@ -77,15 +85,22 @@ jobs:
           codesign --force --sign - --entitlements Monitor/Monitor.entitlements "$app/PlugIns/Monitor.appex"
           codesign --force --sign - --entitlements ShieldConfig/ShieldConfig.entitlements "$app/PlugIns/ShieldConfig.appex"
           codesign --force --sign - --entitlements ShieldAction/ShieldAction.entitlements "$app/PlugIns/ShieldAction.appex"
-          codesign --force --sign - --entitlements FamilyControl/FamilyControl.entitlements "$app"
+          ents=FamilyControl/FamilyControl.entitlements
+          if [ "$TARGET" = testflight ]; then
+            cp "$ents" "$RUNNER_TEMP/app.entitlements"; ents="$RUNNER_TEMP/app.entitlements"
+            /usr/libexec/PlistBuddy -c "Set :aps-environment production" "$ents"
+          fi
+          codesign --force --sign - --entitlements "$ents" "$app"
 
-      - name: Export signed development build
+      - name: Export signed build
         if: env.ASC_KEY_ID != '' && github.event_name != 'pull_request'
         run: |
           set -o pipefail
-          /usr/libexec/PlistBuddy -c "Add :teamID string $APPLE_TEAM_ID" ExportOptions.plist
+          opts=ExportOptions.plist
+          [ "$TARGET" = testflight ] && opts=ExportOptions-TestFlight.plist
+          /usr/libexec/PlistBuddy -c "Add :teamID string $APPLE_TEAM_ID" "$opts"
           xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/FamilyControl.xcarchive" \
-            -exportOptionsPlist ExportOptions.plist -exportPath "$RUNNER_TEMP/export" \
+            -exportOptionsPlist "$opts" -exportPath "$RUNNER_TEMP/export" \
             -allowProvisioningUpdates \
             -authenticationKeyPath "$RUNNER_TEMP/keys/AuthKey.p8" \
             -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID" | tail -40
@@ -103,10 +118,32 @@ jobs:
               if echo "$ents" | grep -q "$k"; then echo "OK   $b has $k"; else echo "MISSING $k in $b"; fail=1; fi
             done
           done
+          v() { /usr/libexec/PlistBuddy -c "Print :$1" "$2/Info.plist"; }
+          for x in Payload/FamilyControl.app/PlugIns/*.appex; do
+            for k in CFBundleVersion CFBundleShortVersionString; do
+              a=$(v $k Payload/FamilyControl.app); e=$(v $k "$x")
+              if [ "$a" = "$e" ]; then echo "OK   $x $k $e"; else echo "MISMATCH $x $k $e (app $a)"; fail=1; fi
+            done
+          done
+          if [ "$TARGET" = testflight ]; then
+            aps=$(codesign -d --entitlements - --xml Payload/FamilyControl.app 2>/dev/null | plutil -extract aps-environment raw -o - - 2>/dev/null || true)
+            echo "aps-environment: $aps"; [ "$aps" = production ] || fail=1
+          fi
           exit $fail
 
+      - name: Upload to TestFlight
+        if: env.ASC_KEY_ID != '' && github.event_name != 'pull_request' && env.TARGET == 'testflight'
+        run: |
+          set -o pipefail
+          /usr/libexec/PlistBuddy -c "Set :destination upload" ExportOptions-TestFlight.plist
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/FamilyControl.xcarchive" \
+            -exportOptionsPlist ExportOptions-TestFlight.plist -exportPath "$RUNNER_TEMP/upload" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$RUNNER_TEMP/keys/AuthKey.p8" \
+            -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID" | tail -40
+
       - name: Upload build
-        if: env.ASC_KEY_ID != '' && github.event_name != 'pull_request'
+        if: env.ASC_KEY_ID != '' && github.event_name != 'pull_request' && env.TARGET == 'device'
         uses: actions/upload-artifact@v4
         with:
           name: FamilyControl-${{ github.run_number }}
