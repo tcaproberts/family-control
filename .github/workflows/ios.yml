@@ -118,6 +118,13 @@ jobs:
               if echo "$ents" | grep -q "$k"; then echo "OK   $b has $k"; else echo "MISSING $k in $b"; fail=1; fi
             done
           done
+          v() { /usr/libexec/PlistBuddy -c "Print :$1" "$2/Info.plist"; }
+          for x in Payload/FamilyControl.app/PlugIns/*.appex; do
+            for k in CFBundleVersion CFBundleShortVersionString; do
+              a=$(v $k Payload/FamilyControl.app); e=$(v $k "$x")
+              if [ "$a" = "$e" ]; then echo "OK   $x $k $e"; else echo "MISMATCH $x $k $e (app $a)"; fail=1; fi
+            done
+          done
           if [ "$TARGET" = testflight ]; then
             aps=$(codesign -d --entitlements - --xml Payload/FamilyControl.app 2>/dev/null | plutil -extract aps-environment raw -o - - 2>/dev/null || true)
             echo "aps-environment: $aps"; [ "$aps" = production ] || fail=1
