@@ -150,22 +150,27 @@ struct KidDeviceSettingsGate: View {
                     } footer: {
                         Text(model.hasPin ? "" : "Pick a PIN the kids don't know. It protects the app list on this device.")
                     }
-                    Button(model.hasPin ? "Unlock" : "Save PIN") {
-                        if !model.hasPin {
-                            guard pin.count >= 4 else { return }
-                            model.setPin(pin)
-                            unlocked = true
-                        } else if model.checkPin(pin) {
-                            unlocked = true
-                        } else {
-                            wrong = true
-                            pin = ""
-                        }
+                    Section {
+                        ActionButton(title: model.hasPin ? "Unlock" : "Save PIN") { submitPin() }
+                            .disabled(model.hasPin ? pin.isEmpty : pin.count < 4)
                     }
                 }
                 .navigationTitle("Parent settings")
                 .toolbar { Button("Close") { dismiss() } }
             }
+        }
+    }
+
+    private func submitPin() {
+        if !model.hasPin {
+            guard pin.count >= 4 else { return }
+            model.setPin(pin)
+            unlocked = true
+        } else if model.checkPin(pin) {
+            unlocked = true
+        } else {
+            wrong = true
+            pin = ""
         }
     }
 }
@@ -185,7 +190,6 @@ struct KidDeviceSettings: View {
                         Text("Allow only chosen").tag(LockMode.allowOnlyChosen)
                     }
                     .pickerStyle(.segmented)
-                    Button(model.lockMode == .blockChosen ? "Choose apps to block" : "Choose apps to allow") { showPicker = true }
                     let s = model.selection
                     Text("\(s.applicationTokens.count) apps, \(s.categoryTokens.count) categories, \(s.webDomainTokens.count) websites")
                         .foregroundStyle(.secondary)
@@ -198,6 +202,10 @@ struct KidDeviceSettings: View {
                              : "Everything is locked except the apps you pick. Pick Loop, Dexcom, Messages, and any others to keep open. Phone, Settings, and emergency calls always work.")
                         Text("Can't find an app? Type its name in the search field at the top of the list, or look in the Other category. Ticking a whole category covers every app in it. Apps you build and install yourself (like Loop, Trio, or LoopFollow) never appear in Apple's list. After locking, open each medical app to check it still works.")
                     }
+                }
+                Section {
+                    ActionButton(title: model.lockMode == .blockChosen ? "Choose apps to block" : "Choose apps to allow",
+                                 systemImage: "apps.iphone") { showPicker = true }
                 }
                 Section {
                     Button("Unpair this device", role: .destructive) { confirmUnpair = true }
