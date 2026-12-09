@@ -38,8 +38,15 @@ export async function sendPush(env: Env, targets: PushTarget[], msg: PushMessage
   const aps: Record<string, unknown> = { alert: { title: msg.title, body: msg.body }, sound: "default" };
   if (msg.category) aps.category = msg.category;
   if (msg.contentAvailable) aps["content-available"] = 1;
-  const payload = JSON.stringify({ aps, ...(msg.data ?? {}) });
-  await Promise.all(targets.map(async (t) => {
+  const alertPayload = JSON.stringify({ aps, ...(msg.data ?? {}) });
+  // A kid's phone must refresh even when its notifications are turned off. An alert push can't wake
+  // the app then, so a silent background push goes along with it (Apple requires priority 5 for those).
+  const silentPayload = JSON.stringify({ aps: { "content-available": 1 }, ...(msg.data ?? {}) });
+  const sends: { payload: string; type: "alert" | "background"; priority: string }[] = [
+    { payload: alertPayload, type: "alert", priority: "10" },
+  ];
+  if (msg.contentAvailable) sends.push({ payload: silentPayload, type: "background", priority: "5" });
+  await Promise.all(targets.flatMap((t) => sends.map(async (s) => {
     const host = t.sandbox ? "api.sandbox.push.apple.com" : "api.push.apple.com";
     try {
       const res = await fetch(`https://${host}/3/device/${t.token}`, {
@@ -47,14 +54,14 @@ export async function sendPush(env: Env, targets: PushTarget[], msg: PushMessage
         headers: {
           authorization: `bearer ${jwt}`,
           "apns-topic": env.APNS_TOPIC,
-          "apns-push-type": "alert",
-          "apns-priority": "10",
+          "apns-push-type": s.type,
+          "apns-priority": s.priority,
         },
-        body: payload,
+        body: s.payload,
       });
-      if (!res.ok) console.warn("APNs", res.status, await res.text());
+      if (!res.ok) console.warn("APNs", s.type, res.status, await res.text());
     } catch (e) {
       console.warn("APNs send failed", e);
     }
-  }));
+  })));
 }

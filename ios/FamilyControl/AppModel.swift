@@ -129,7 +129,10 @@ final class AppModel: ObservableObject {
                 lastError = nil
             } catch { lastError = error.localizedDescription }
             state = s
-            if authStatus == .approved { Shields.apply(s) }   // the parent's app lists may have changed
+            // Apply the locks even when nothing changed in memory: the Monitor extension or a
+            // background wake may have left the shields out of step with the saved state, and
+            // the parent's app lists may have changed.
+            if authStatus == .approved { Shields.apply(s) }
         case nil:
             break
         }
@@ -176,6 +179,9 @@ final class AppModel: ObservableObject {
             s.weekendBedtimeStart = wa
             s.weekendBedtimeEnd = wb
             if authStatus == .approved { try? Schedules.startBedtime(s) }
+            // Restarting the schedules never calls the Monitor's intervalDidEnd, so a bedtime
+            // moved later would leave the screens locked until morning. Match the new window now.
+            s.inBedtime = s.isBedtime()
         }
         if let r = k.kid.reminders, r != s.reminders { s.reminders = r }
         if let apps = k.apps { applyApps(apps) }
@@ -443,8 +449,10 @@ final class AppModel: ObservableObject {
 
     func registerForPush() {
         Task {
-            let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) ?? false
-            if granted { UIApplication.shared.registerForRemoteNotifications() }
+            _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
+            // Register even if notifications were declined: silent pushes still wake the app,
+            // which is how a kid's phone hears about Lock Now, approvals, and bedtime changes.
+            UIApplication.shared.registerForRemoteNotifications()
         }
     }
 

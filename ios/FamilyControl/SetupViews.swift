@@ -64,6 +64,44 @@ struct WelcomeView: View {
 
 extension DeviceRole: Identifiable { var id: String { rawValue } }
 
+/// A full-width filled button that sits in its own Form/List section, so it reads as a
+/// button and never as part of the text field, toggle, or picker above it.
+struct ActionButton: View {
+    let title: String
+    var systemImage: String? = nil
+    var role: ButtonRole? = nil
+    var prominent = true
+    var busy = false
+    let action: () -> Void
+
+    var body: some View {
+        let button = Button(role: role, action: action) {
+            Group {
+                if busy {
+                    ProgressView()
+                } else if let systemImage {
+                    Label(title, systemImage: systemImage)
+                } else {
+                    Text(title)
+                }
+            }
+            .font(.headline)
+            .frame(maxWidth: .infinity)
+        }
+        .controlSize(.large)
+
+        Group {
+            if prominent {
+                button.buttonStyle(.borderedProminent)
+            } else {
+                button.buttonStyle(.bordered)
+            }
+        }
+        .listRowInsets(EdgeInsets())
+        .listRowBackground(Color.clear)
+    }
+}
+
 struct PairView: View {
     @EnvironmentObject var model: AppModel
     let role: DeviceRole
@@ -83,12 +121,12 @@ struct PairView: View {
                      ? "On a parent's phone: open Family Control, tap the kid's name, then \"Add a device\"."
                      : "Ask a parent who already has the app for a code (Settings → Add a parent), or use the setup code from the laptop.")
             }
-            Button {
-                Task { _ = await model.pair(code: code, as: role) }
-            } label: {
-                if model.busy { ProgressView() } else { Text("Pair this device") }
+            Section {
+                ActionButton(title: "Pair this device", systemImage: "link", busy: model.busy) {
+                    Task { _ = await model.pair(code: code, as: role) }
+                }
+                .disabled(code.filter(\.isLetter).count + code.filter(\.isNumber).count < 8 || model.busy)
             }
-            .disabled(code.filter(\.isLetter).count + code.filter(\.isNumber).count < 8 || model.busy)
             if let err = model.lastError {
                 Text(err).foregroundStyle(.red)
             }
