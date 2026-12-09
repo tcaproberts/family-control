@@ -6,6 +6,8 @@ extension DeviceActivityName {
     static let windDown = Self("windDown")
     static let pause = Self("pause")
     static let dayPass = Self("dayPass")
+    /// The next few routine gates, one schedule each. The Monitor rolls them forward as each ends.
+    static func gate(_ i: Int) -> Self { Self("gate.\(i)") }
 
     /// Weekly versions, one per night, used when weekends differ. Calendar weekday: 1 = Sunday.
     static func bedtime(weekday: Int) -> Self { Self("bedtime.\(weekday)") }
@@ -13,11 +15,12 @@ extension DeviceActivityName {
 
     var isBedtime: Bool { rawValue == "bedtime" || rawValue.hasPrefix("bedtime.") }
     var isWindDown: Bool { rawValue == "windDown" || rawValue.hasPrefix("windDown.") }
+    var isGate: Bool { rawValue.hasPrefix("gate.") }
 }
 
 /// System-run schedules. The Monitor extension reacts when each one starts or ends,
 /// even when the app is closed. Apple requires each interval to be at least 15 minutes,
-/// and allows 20 schedules per app (this uses at most 16).
+/// and allows 20 schedules per app: bedtime uses up to 14, pause and Day Pass 1 each, and routine gates 3.
 enum Schedules {
     static let center = DeviceActivityCenter()
     static let windDownMinutes = 15
@@ -77,6 +80,27 @@ enum Schedules {
     }
 
     static func stopDayPass() { center.stopMonitoring([.dayPass]) }
+
+    static let gateSlots = 3
+
+    /// Schedule the next few routine gates so the Monitor re-applies the locks when each one opens
+    /// and closes, even with the app closed. Whether a gate locks is worked out from the saved
+    /// windows (FamilyState.currentGate), so these schedules only wake the Monitor at the right times.
+    static func startGates(_ state: FamilyState, now: Date = .now) {
+        center.stopMonitoring((0..<gateSlots).map { DeviceActivityName.gate($0) })
+        guard state.routinesOn == true else { return }
+        let upcoming = (state.gateWindows ?? []).filter { $0.end > now }.sorted { $0.start < $1.start }.prefix(gateSlots)
+        let cal = Calendar.current
+        let parts: Set<Calendar.Component> = [.year, .month, .day, .hour, .minute, .second]
+        for (i, w) in upcoming.enumerated() {
+            let start = max(w.start, now)
+            let end = max(w.end, start.addingTimeInterval(15 * 60))   // Apple's minimum
+            try? center.startMonitoring(.gate(i), during: DeviceActivitySchedule(
+                intervalStart: cal.dateComponents(parts, from: start),
+                intervalEnd: cal.dateComponents(parts, from: end),
+                repeats: false))
+        }
+    }
 
     static func minutesBefore(_ time: DateComponents, _ minutes: Int) -> DateComponents {
         let total = ((time.hour ?? 0) * 60 + (time.minute ?? 0) - minutes + 1440) % 1440

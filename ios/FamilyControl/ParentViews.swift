@@ -26,7 +26,7 @@ struct ParentHomeView: View {
                     Text("For sick days, trips, and special days: no chores needed today. Chores and limits come back tomorrow.")
                 }
 
-                if !model.pendingRequests.isEmpty {
+                if !model.pendingRequests.isEmpty || !model.pendingRoutineRequests.isEmpty {
                     Section("Waiting for you") {
                         ForEach(model.pendingRequests, id: \.1.id) { kid, sub in
                             NavigationLink {
@@ -36,8 +36,18 @@ struct ParentHomeView: View {
                                     .foregroundStyle(.blue)
                             }
                         }
+                        ForEach(model.pendingRoutineRequests, id: \.1.submission?.id) { kid, gate in
+                            NavigationLink {
+                                GateDetailView(kidId: kid.id, slot: gate.slot)
+                            } label: {
+                                Label("\(kid.kid.name): \(gate.title.lowercased()) chores", systemImage: "bell.badge.fill")
+                                    .foregroundStyle(.blue)
+                            }
+                        }
                     }
                 }
+
+                TodayRoutineSection()
 
                 Section {
                     ForEach(model.family?.kids ?? []) { k in
@@ -109,6 +119,10 @@ struct KidRow: View {
                 return ("Locks at \(at.formatted(date: .omitted, time: .shortened))", .orange)
             }
             if view.dayPass?.active == true { return ("Day Pass", .purple) }
+            if let r = view.routine, r.on {
+                guard let g = r.gates.first(where: { $0.slot == r.current }) else { return ("Unlocked", .green) }
+                return g.status == "pending" ? ("Waiting for you", .blue) : ("\(g.title) chores due", .red)
+            }
             if view.approved { return ("Unlocked", .green) }
             if view.submission?.status == "pending" { return ("Waiting for you", .blue) }
             if view.submission?.status == "sent_back" { return ("Sent back", .orange) }
@@ -367,59 +381,64 @@ struct KidDetailView: View {
                     }
                 }
 
+                ParentRoutineSection(view: v)
+
                 KidAppsSection(view: v)
 
-                Section {
-                    ForEach(v.chores) { chore in
-                        Toggle(isOn: Binding(
-                            get: { chore.needsPhoto },
-                            set: { on in Task { await model.setNeedsPhoto(chore, on) } }
-                        )) {
-                            VStack(alignment: .leading) {
-                                Text(chore.title)
-                                Text(chore.needsPhoto ? "Photo needed" : "No photo").font(.caption).foregroundStyle(.secondary)
+                // Routine kids use the routine chores instead of the daily list.
+                if v.routine?.on != true {
+                    Section {
+                        ForEach(v.chores) { chore in
+                            Toggle(isOn: Binding(
+                                get: { chore.needsPhoto },
+                                set: { on in Task { await model.setNeedsPhoto(chore, on) } }
+                            )) {
+                                VStack(alignment: .leading) {
+                                    Text(chore.title)
+                                    Text(chore.needsPhoto ? "Photo needed" : "No photo").font(.caption).foregroundStyle(.secondary)
+                                }
                             }
                         }
+                        .onDelete { idx in
+                            for i in idx { Task { await model.deleteChore(v.chores[i]) } }
+                        }
+                    } header: {
+                        Text("Chores")
+                    } footer: {
+                        Text(model.family?.settings.photoProof == true
+                             ? "Swipe left to delete. The switch sets whether a chore needs a photo."
+                             : "Photo proof is off in Settings, so no photos are asked for right now.")
                     }
-                    .onDelete { idx in
-                        for i in idx { Task { await model.deleteChore(v.chores[i]) } }
-                    }
-                } header: {
-                    Text("Chores")
-                } footer: {
-                    Text(model.family?.settings.photoProof == true
-                         ? "Swipe left to delete. The switch sets whether a chore needs a photo."
-                         : "Photo proof is off in Settings, so no photos are asked for right now.")
-                }
 
-                Section {
-                    let standard = (model.family?.settings ?? Settings(photoProof: false, aiMode: "off", aiWaitMinutes: 15))
-                        .choresToPick.filter { s in !v.chores.contains { $0.title.caseInsensitiveCompare(s) == .orderedSame } }
-                    if !standard.isEmpty {
-                        Picker("Standard chore", selection: $newChore) {
-                            Text("Choose…").tag("")
-                            ForEach(standard, id: \.self) { Text($0).tag($0) }
+                    Section {
+                        let standard = (model.family?.settings ?? Settings(photoProof: false, aiMode: "off", aiWaitMinutes: 15))
+                            .choresToPick.filter { s in !v.chores.contains { $0.title.caseInsensitiveCompare(s) == .orderedSame } }
+                        if !standard.isEmpty {
+                            Picker("Standard chore", selection: $newChore) {
+                                Text("Choose…").tag("")
+                                ForEach(standard, id: \.self) { Text($0).tag($0) }
+                            }
+                        }
+                        TextField(standard.isEmpty ? "Chore name" : "Or type a chore", text: $newChore)
+                            .submitLabel(.done)
+                            .onSubmit(addChore)
+                        Toggle("Needs a photo", isOn: $newNeedsPhoto)
+                        if v.approved {
+                            Toggle("Lock \(v.kid.name) until it's done", isOn: $lockUntilDone)
+                        }
+                    } header: {
+                        Text("New chore")
+                    } footer: {
+                        if v.approved {
+                            Text("\(v.kid.name) is already unlocked today. With the switch on, apps lock again until this chore is checked off and approved.")
+                        } else {
+                            Text("Change which chores are in this menu, or add your own, in Settings → Chore list.")
                         }
                     }
-                    TextField(standard.isEmpty ? "Chore name" : "Or type a chore", text: $newChore)
-                        .submitLabel(.done)
-                        .onSubmit(addChore)
-                    Toggle("Needs a photo", isOn: $newNeedsPhoto)
-                    if v.approved {
-                        Toggle("Lock \(v.kid.name) until it's done", isOn: $lockUntilDone)
+                    Section {
+                        ActionButton(title: "Add chore", systemImage: "plus.circle.fill", action: addChore)
+                            .disabled(newChore.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
-                } header: {
-                    Text("New chore")
-                } footer: {
-                    if v.approved {
-                        Text("\(v.kid.name) is already unlocked today. With the switch on, apps lock again until this chore is checked off and approved.")
-                    } else {
-                        Text("Change which chores are in this menu, or add your own, in Settings → Chore list.")
-                    }
-                }
-                Section {
-                    ActionButton(title: "Add chore", systemImage: "plus.circle.fill", action: addChore)
-                        .disabled(newChore.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
 
                 Section {
@@ -635,6 +654,8 @@ struct ParentSettingsView: View {
                 } footer: {
                     Text(aiFooter)
                 }
+
+                RoutineSettingsSection(settings: $settings)
 
                 Section {
                     NavigationLink {

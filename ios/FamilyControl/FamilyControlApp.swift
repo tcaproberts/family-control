@@ -67,10 +67,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         let model = await AppModel.shared
         await model.refresh()
         let action = response.actionIdentifier
-        guard action == "APPROVE" || action == "APPROVE_BONUS",
-              let id = info["submissionId"] as? String,
-              let sub = await model.pendingRequests.first(where: { $0.1.id == id })?.1
-        else { return }
-        await model.decide(sub, approve: true, bonus: action == "APPROVE_BONUS" ? AppModel.bonusMinutes : 0)
+        // Works for the daily list and for routine requests (the server knows which).
+        guard action == "APPROVE" || action == "APPROVE_BONUS", let id = info["submissionId"] as? String else { return }
+        await model.decide(id: id, approve: true, bonus: action == "APPROVE_BONUS" ? AppModel.bonusMinutes : 0)
     }
 }

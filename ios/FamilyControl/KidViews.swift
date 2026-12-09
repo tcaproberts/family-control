@@ -4,12 +4,17 @@ import SwiftUI
 struct KidHomeView: View {
     @EnvironmentObject var model: AppModel
     @State private var cameraFor: ChoreDTO?
+    @State private var gateCameraFor: GateChoreDTO?
     @State private var showSettings = false
 
     private var submission: Submission? { model.kidState?.submission }
 
     private var pendingText: String? {
-        submission?.status == "pending" ? "Waiting for a parent" : nil
+        if let r = model.routine {
+            let g = r.gates.first { $0.slot == model.state.currentGate()?.slot }
+            return g?.status == "pending" ? "Waiting for a parent" : nil
+        }
+        return submission?.status == "pending" ? "Waiting for a parent" : nil
     }
 
     var body: some View {
@@ -17,7 +22,7 @@ struct KidHomeView: View {
             List {
                 Section {
                     StatusBanner(reason: model.state.lockReason(), pendingText: pendingText,
-                                 dayPass: model.state.dayPassActive())
+                                 dayPass: model.state.dayPassActive(), gateTitle: model.state.currentGate()?.title)
                         .listRowInsets(EdgeInsets())
                         .listRowBackground(Color.clear)
                     if let end = model.state.countdownEnd() {
@@ -35,38 +40,10 @@ struct KidHomeView: View {
                     }
                 }
 
-                if let sub = submission, sub.status == "sent_back", let note = sub.note {
-                    Section("Sent back") {
-                        Label(note, systemImage: "arrow.uturn.backward.circle.fill").foregroundStyle(.orange)
-                    }
-                }
-
-                Section("Today's chores") {
-                    if model.kidState?.chores.isEmpty ?? true {
-                        Text("No chores yet. A parent adds them in their app.").foregroundStyle(.secondary)
-                    }
-                    ForEach(model.kidState?.chores ?? []) { chore in
-                        ChoreRow(chore: chore, onCamera: { cameraFor = chore })
-                    }
-                }
-                .disabled(model.state.approved || model.state.dayPassActive() || submission?.status == "pending")
-
-                Section {
-                    if model.state.dayPassActive() && !model.state.approved {
-                        Label("Day Pass: no chores needed today", systemImage: "ticket.fill").foregroundStyle(.purple)
-                    } else if model.state.approved {
-                        Label("Approved\(model.kidState?.approvedBy.map { " by \($0)" } ?? "")", systemImage: "hand.thumbsup.fill")
-                            .foregroundStyle(.green)
-                    } else if submission?.status == "pending" {
-                        Label("Sent. Waiting for a parent.", systemImage: "hourglass")
-                    } else {
-                        Button {
-                            Task { await model.submit() }
-                        } label: {
-                            if model.busy { ProgressView() } else { Text("Send to a parent") }
-                        }
-                        .disabled(!model.readyToSend || model.busy)
-                    }
+                if let r = model.routine {
+                    KidRoutineSections(routine: r, onCamera: { gateCameraFor = $0 })
+                } else {
+                    dailyChores
                 }
 
                 if let err = model.lastError {
@@ -86,7 +63,48 @@ struct KidHomeView: View {
                 CameraPicker { img in Task { await model.attachPhoto(img, to: chore) } }
                     .ignoresSafeArea()
             }
+            .sheet(item: $gateCameraFor) { chore in
+                CameraPicker { img in Task { await model.attachPhoto(img, toGateChore: chore.id) } }
+                    .ignoresSafeArea()
+            }
             .sheet(isPresented: $showSettings) { KidDeviceSettingsGate() }
+        }
+    }
+
+    /// The single daily list, for kids without scheduled routines.
+    @ViewBuilder private var dailyChores: some View {
+        if let sub = submission, sub.status == "sent_back", let note = sub.note {
+            Section("Sent back") {
+                Label(note, systemImage: "arrow.uturn.backward.circle.fill").foregroundStyle(.orange)
+            }
+        }
+
+        Section("Today's chores") {
+            if model.kidState?.chores.isEmpty ?? true {
+                Text("No chores yet. A parent adds them in their app.").foregroundStyle(.secondary)
+            }
+            ForEach(model.kidState?.chores ?? []) { chore in
+                ChoreRow(chore: chore, onCamera: { cameraFor = chore })
+            }
+        }
+        .disabled(model.state.approved || model.state.dayPassActive() || submission?.status == "pending")
+
+        Section {
+            if model.state.dayPassActive() && !model.state.approved {
+                Label("Day Pass: no chores needed today", systemImage: "ticket.fill").foregroundStyle(.purple)
+            } else if model.state.approved {
+                Label("Approved\(model.kidState?.approvedBy.map { " by \($0)" } ?? "")", systemImage: "hand.thumbsup.fill")
+                    .foregroundStyle(.green)
+            } else if submission?.status == "pending" {
+                Label("Sent. Waiting for a parent.", systemImage: "hourglass")
+            } else {
+                Button {
+                    Task { await model.submit() }
+                } label: {
+                    if model.busy { ProgressView() } else { Text("Send to a parent") }
+                }
+                .disabled(!model.readyToSend || model.busy)
+            }
         }
     }
 }

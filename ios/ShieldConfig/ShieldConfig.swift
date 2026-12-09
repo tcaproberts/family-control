@@ -16,6 +16,9 @@ class ShieldConfig: ShieldConfigurationDataSource {
         switch reason {
         case .bedtime: return ("Bedtime", "Screens are off for the night. See you in the morning.", "moon.stars.fill")
         case .paused: return ("Screens paused", "A parent paused screens for family time.", "pause.circle.fill")
+        case .routine:
+            let gate = StateStore.load().currentGate()?.title ?? "Routine"
+            return ("\(gate) chores first", "Open Family Control, finish this routine's chores, and send them.", "checklist")
         default: return ("Chores first", "Finish your chores in Family Control, then ask a parent to approve.", "checklist")
         }
     }

@@ -2,6 +2,7 @@
 // Parents approve from their own phones; kid devices read their state and lock or unlock.
 import { sendPush, type PushTarget } from "./apns";
 import { reviewPhoto, type PhotoVerdict } from "./gemini";
+import * as R from "./routines";
 
 export interface Env {
   DB: D1Database;
@@ -96,7 +97,13 @@ async function deviceFor(req: Request, env: Env): Promise<Device | null> {
 
 /* ---------- settings ---------- */
 
-interface Settings { photoProof: boolean; aiMode: "off" | "backup" | "always"; aiWaitMinutes: number; standardChores: string[]; hiddenChores: string[] }
+interface Settings {
+  photoProof: boolean; aiMode: "off" | "backup" | "always"; aiWaitMinutes: number; standardChores: string[]; hiddenChores: string[];
+  // Scheduled routines.
+  noSchoolIcsUrl: string | null;   // a calendar of no-school days (all-day events)
+  penaltyLateMinutes: number;      // a carried chore, done at a later gate
+  penaltyMissedMinutes: number;    // a chore never done
+}
 
 /** Chore names a parent keeps in Settings to pick from when adding a chore. */
 function choreList(v: unknown, max = 50): string[] {
@@ -115,9 +122,24 @@ async function readSettings(env: Env): Promise<Settings> {
   for (const r of rows.results) m[r.k] = JSON.parse(r.v);
   const aiMode = m.aiMode === "backup" || m.aiMode === "always" ? m.aiMode : "off";
   const wait = Number(m.aiWaitMinutes);
+  const mins = (v: unknown, d: number) => (typeof v === "number" && Number.isFinite(v) ? v : d);
   return { photoProof: m.photoProof === true, aiMode, aiWaitMinutes: Number.isFinite(wait) ? wait : 15,
-    standardChores: choreList(m.standardChores), hiddenChores: choreList(m.hiddenChores, 100) };
+    standardChores: choreList(m.standardChores), hiddenChores: choreList(m.hiddenChores, 100),
+    noSchoolIcsUrl: typeof m.noSchoolIcsUrl === "string" && m.noSchoolIcsUrl ? m.noSchoolIcsUrl : null,
+    penaltyLateMinutes: mins(m.penaltyLateMinutes, 15), penaltyMissedMinutes: mins(m.penaltyMissedMinutes, 30) };
 }
+
+/** Everything the routine engine needs, read once per request (today through a week ahead). */
+async function world(env: Env, settings?: Settings): Promise<R.World> {
+  const s = settings ?? await readSettings(env);
+  const d = today(env);
+  return R.loadWorld(env, s, R.addDays(d, -1), R.addDays(d, 8));
+}
+
+const deps = (env: Env): R.Deps => ({
+  notifyKid: (kidId, title, b) => notifyKid(env, kidId, title, b),
+  notifyParents: (title, b, data, category) => notifyParents(env, title, b, data, category),
+});
 
 /* ---------- reads ---------- */
 
@@ -127,18 +149,27 @@ interface KidRow {
   pause_from: string | null; pause_until: string | null; pause_indefinite: number;
   day_pass_date: string | null; day_pass_skip_bedtime: number;
   lock_mode: string; apps_block: string | null; apps_allow: string | null; apps_updated_by: string | null; apps_updated_at: string | null;
-  device_apps: string | null; device_clear_seq: number;
+  device_apps: string | null; device_clear_seq: number; penalty_late: number | null; penalty_missed: number | null;
 }
-interface ChoreRow { id: string; kid_id: string; title: string; needs_photo: number; sort: number }
+interface ChoreRow {
+  id: string; kid_id: string; title: string; needs_photo: number; sort: number;
+  slot: string | null; day_types: string; approval: string; carry: number;
+}
 interface SubRow {
   id: string; kid_id: string; date: string; items: string; status: string; note: string | null;
   decided_by: string | null; decided_at: string | null; ai_checked: number; ai_result: string | null; created_at: string;
+  slot: string | null;
 }
 
 const choreOut = (c: ChoreRow) => ({ id: c.id, title: c.title, needsPhoto: !!c.needs_photo });
+const routineChoreOut = (c: ChoreRow) => ({
+  id: c.id, title: c.title, needsPhoto: c.approval === "photo", slot: c.slot,
+  dayTypes: JSON.parse(c.day_types || "[]") as string[], approval: c.approval, carry: !!c.carry,
+});
 const subOut = (s: SubRow) => ({
   id: s.id, kidId: s.kid_id, date: s.date, items: JSON.parse(s.items), status: s.status, note: s.note,
   decidedBy: s.decided_by, decidedAt: s.decided_at, ai: s.ai_result ? JSON.parse(s.ai_result) : null, createdAt: s.created_at,
+  slot: s.slot,
 });
 
 const LOCK_MODES = ["blockChosen", "allowOnlyChosen"] as const;
@@ -195,13 +226,15 @@ function dayPassOut(env: Env, k: KidRow) {
 
 const MAX_LOCK_IN_MINUTES = 240;
 
-async function kidView(env: Env, kidId: string) {
+async function kidView(env: Env, kidId: string, w?: R.World) {
   const date = today(env);
+  w ??= await world(env);
   const [k, chores, day, sub] = await env.DB.batch([
     env.DB.prepare("SELECT * FROM kids WHERE id = ?").bind(kidId),
     env.DB.prepare("SELECT * FROM chores WHERE kid_id = ? AND active = 1 ORDER BY sort, created_at").bind(kidId),
     env.DB.prepare("SELECT approved, decided_by, bonus_minutes FROM days WHERE kid_id = ? AND date = ?").bind(kidId, date),
-    env.DB.prepare("SELECT * FROM submissions WHERE kid_id = ? AND date = ? ORDER BY created_at DESC LIMIT 1").bind(kidId, date),
+    // The old daily request. Routine requests show inside `routine`.
+    env.DB.prepare("SELECT * FROM submissions WHERE kid_id = ? AND date = ? AND slot IS NULL ORDER BY created_at DESC LIMIT 1").bind(kidId, date),
   ]);
   const kid = k.results[0] as KidRow | undefined;
   if (!kid) return null;
@@ -214,7 +247,12 @@ async function kidView(env: Env, kidId: string) {
       reminders: JSON.parse(kid.reminders || "[]") as string[],
     },
     date,
-    chores: (chores.results as ChoreRow[]).map(choreOut),
+    // The daily list (kids without routines). Routine chores are in routineChores.
+    chores: (chores.results as ChoreRow[]).filter((c) => !c.slot).map(choreOut),
+    routineChores: (chores.results as ChoreRow[]).filter((c) => !!c.slot).map(routineChoreOut),
+    routines: R.routinesOut(w, kidId),
+    routine: await R.routineView(w, kidId),
+    penalties: { late: kid.penalty_late, missed: kid.penalty_missed },
     approved: !!d?.approved,
     approvedBy: d?.decided_by ?? null,
     submission: s ? subOut(s) : null,
@@ -227,10 +265,12 @@ async function kidView(env: Env, kidId: string) {
 
 async function familyView(env: Env) {
   const kids = await env.DB.prepare("SELECT id FROM kids ORDER BY created_at").all<{ id: string }>();
+  const settings = await readSettings(env);
+  const w = await world(env, settings);
   const views = [];
-  for (const k of kids.results) views.push(await kidView(env, k.id));
+  for (const k of kids.results) views.push(await kidView(env, k.id, w));
   const devices = await env.DB.prepare("SELECT role, name, kid_id, last_seen FROM devices ORDER BY created_at").all();
-  return { kids: views.filter(Boolean), settings: await readSettings(env), devices: devices.results, serverTime: nowIso() };
+  return { kids: views.filter(Boolean), settings, routines: R.familyRoutines(w, today(env)), devices: devices.results, serverTime: nowIso() };
 }
 
 /* ---------- push ---------- */
@@ -254,8 +294,32 @@ async function notifyKid(env: Env, kidId: string, title: string, bodyText: strin
 
 /* ---------- decisions ---------- */
 
-async function decide(env: Env, sub: SubRow, approve: boolean, by: string, note: string | null, bonus = 0) {
+async function decide(env: Env, sub: SubRow, approve: boolean, by: string, note: string | null, bonus = 0, wasApproved = false) {
   const at = nowIso();
+  if (sub.slot) {
+    // A routine request: the gate clears (or opens again), and nothing changes the old daily gate.
+    await env.DB.batch([
+      env.DB.prepare("UPDATE submissions SET status = ?, note = ?, decided_by = ?, decided_at = ? WHERE id = ?")
+        .bind(approve ? "approved" : "sent_back", note, by, at, sub.id),
+      ...(approve && bonus ? [env.DB.prepare(
+        "INSERT INTO days (kid_id, date, approved, bonus_minutes) VALUES (?, ?, 0, ?) " +
+        "ON CONFLICT(kid_id, date) DO UPDATE SET bonus_minutes = bonus_minutes + excluded.bonus_minutes").bind(sub.kid_id, sub.date, bonus)] : []),
+    ]);
+    const w = await world(env);
+    await R.decideRoutine(w, deps(env), { ...sub, slot: sub.slot }, approve, by, wasApproved);
+    const title = R.SLOT_TITLES[sub.slot as R.Slot] ?? "Routine";
+    if (by !== "Auto") {
+      await notifyKid(env, sub.kid_id,
+        approve ? `${title} approved${bonus ? `, plus ${bonus} bonus minutes!` : "!"}` : `${title}: sent back`,
+        approve ? `${by} approved your chores.` : (note || "Take another look and send it again."));
+    }
+    if (by === "AI") {
+      const kid = await env.DB.prepare("SELECT name FROM kids WHERE id = ?").bind(sub.kid_id).first<{ name: string }>();
+      await notifyParents(env, `AI ${approve ? "approved" : "sent back"} ${kid?.name ?? "a kid"}'s ${title.toLowerCase()} chores`,
+        note || "Tap to see the photos.", { submissionId: sub.id });
+    }
+    return;
+  }
   const stmts = [
     env.DB.prepare("UPDATE submissions SET status = ?, note = ?, decided_by = ?, decided_at = ? WHERE id = ?")
       .bind(approve ? "approved" : "sent_back", note, by, at, sub.id),
@@ -391,6 +455,35 @@ async function handle(req: Request, env: Env, ctx: ExecutionContext): Promise<Re
   return parentRoutes(req, env, ctx, dev, path, m);
 }
 
+/** Tell every kid device to refresh (routines depend on the day type and the shared chore rotation). */
+async function refreshAllKids(env: Env, ctx: ExecutionContext, title: string, text: string) {
+  const kids = (await env.DB.prepare("SELECT id FROM kids").all<{ id: string }>()).results;
+  ctx.waitUntil(Promise.all(kids.map((k) => notifyKid(env, k.id, title, text))));
+}
+
+/** A shared chore from a parent. On create every field is required except dayTypes, approval, and carry. */
+async function sharedIn(env: Env, b: Json, create: boolean) {
+  const title = str(b.title, 80);
+  if (create && !title) return fail(400, "title required");
+  if ((create || b.slot !== undefined) && !R.isSlot(b.slot)) return fail(400, "slot must be morning, after_school, or evening");
+  let kidIds: string[] | undefined;
+  if (create || b.kidIds !== undefined) {
+    if (!Array.isArray(b.kidIds)) return fail(400, "kidIds must be a list");
+    const ids = [...new Set(b.kidIds.filter((x): x is string => typeof x === "string"))];
+    const known = new Set((await env.DB.prepare("SELECT id FROM kids").all<{ id: string }>()).results.map((k) => k.id));
+    kidIds = ids.filter((id) => known.has(id));
+    if (!kidIds.length) return fail(400, "Pick at least one kid for the rotation.");
+  }
+  return {
+    title: title || undefined,
+    slot: R.isSlot(b.slot) ? b.slot : undefined,
+    dayTypes: R.dayTypesIn(b.dayTypes) ?? (create ? [...R.DAY_TYPES] : undefined),
+    approval: R.isApproval(b.approval) ? b.approval : create ? ("photo" as const) : undefined,
+    carry: typeof b.carry === "boolean" ? b.carry : create ? true : undefined,
+    kidIds,
+  };
+}
+
 async function makeCode(env: Env, role: Role, name: string, kidId: string | null) {
   const code = pairCode();
   const expiresAt = new Date(Date.now() + PAIR_CODE_MINUTES * 60_000).toISOString();
@@ -435,11 +528,60 @@ async function kidRoutes(req: Request, env: Env, ctx: ExecutionContext, dev: Dev
     return json({ key });
   }
 
+  // A routine gate: { slot, items: [{choreId, photoKey?}] }. Self-check and photo chores unlock right
+  // away (parents can spot-check and send back later); any parent-approve chore waits for a parent.
+  if (path === "/api/kid/submit" && m === "POST" && R.isSlot((await req.clone().json().catch(() => ({})) as Json).slot)) {
+    const b = await body(req);
+    const slot = b.slot as R.Slot;
+    const w = await world(env);
+    const need = await R.choresForSubmit(w, kidId, slot);
+    if ("error" in need) return fail(409, need.error!);
+    const given = new Map<string, string | undefined>();
+    for (const it of Array.isArray(b.items) ? b.items : []) {
+      if (isObj(it) && typeof it.choreId === "string") given.set(it.choreId, typeof it.photoKey === "string" ? it.photoKey : undefined);
+    }
+    const items: R.SubmitItem[] = [];
+    for (const c of need.chores) {
+      if (!given.has(c.key)) return fail(400, `"${c.title}" isn't checked off yet.`);
+      const photoKey = given.get(c.key);
+      if (c.approval === "photo" && !photoKey) return fail(400, `"${c.title}" needs a photo.`);
+      let duplicate = false;
+      if (photoKey) {
+        const p = await env.DB.prepare("SELECT kid_id, sha256, created_at FROM photos WHERE key = ?").bind(photoKey)
+          .first<{ kid_id: string; sha256: string; created_at: string }>();
+        if (!p || p.kid_id !== kidId) return fail(400, "Photo not found. Take it again.");
+        duplicate = !!(await env.DB.prepare("SELECT 1 FROM photos WHERE kid_id = ? AND sha256 = ? AND key != ? AND created_at < ? LIMIT 1")
+          .bind(kidId, p.sha256, photoKey, p.created_at).first());
+      }
+      items.push({ choreId: c.key, title: c.title, approval: c.approval,
+        ...(photoKey ? { photoKey } : {}), ...(duplicate ? { duplicate } : {}), ...(c.late ? { late: true } : {}) });
+    }
+    const needsParent = items.some((i) => i.approval === "parent");
+    const id = randomId();
+    await env.DB.batch([
+      env.DB.prepare("UPDATE submissions SET status = 'sent_back', note = 'Replaced by a newer request' WHERE kid_id = ? AND date = ? AND slot = ? AND status = 'pending'").bind(kidId, need.date, slot),
+      env.DB.prepare("INSERT INTO submissions (id, kid_id, date, items, created_at, slot) VALUES (?, ?, ?, ?, ?, ?)")
+        .bind(id, kidId, need.date, JSON.stringify(items), nowIso(), slot),
+    ]);
+    const sub = (await env.DB.prepare("SELECT * FROM submissions WHERE id = ?").bind(id).first<SubRow>())!;
+    if (!needsParent) {
+      await decide(env, sub, true, "Auto", null);   // no push to parents: they spot-check in the app
+    } else {
+      await R.markSubmitted(env, kidId, need.date, slot, true);
+      const kid = await env.DB.prepare("SELECT name FROM kids WHERE id = ?").bind(kidId).first<{ name: string }>();
+      const toCheck = items.filter((i) => i.approval === "parent").map((i) => i.title).join(", ");
+      ctx.waitUntil(notifyParents(env, `${kid?.name ?? "A kid"}: ${R.SLOT_TITLES[slot].toLowerCase()} chores done`,
+        `${toCheck} to approve. Tap to review.`, { submissionId: id }, "APPROVAL"));
+      if ((await readSettings(env)).aiMode === "always") ctx.waitUntil(aiReview(env, sub));
+    }
+    return json({ ok: true, submissionId: id, approved: !needsParent });
+  }
+
   if (path === "/api/kid/submit" && m === "POST") {
     const b = await body(req);
     const date = today(env);
     const settings = await readSettings(env);
-    const chores = (await env.DB.prepare("SELECT * FROM chores WHERE kid_id = ? AND active = 1").bind(kidId).all<ChoreRow>()).results;
+    const chores = (await env.DB.prepare("SELECT * FROM chores WHERE kid_id = ? AND active = 1 AND slot IS NULL").bind(kidId).all<ChoreRow>()).results;
     if (!chores.length) return fail(400, "No chores are set up yet.");
     const given = new Map<string, string | undefined>();
     for (const it of Array.isArray(b.items) ? b.items : []) {
@@ -494,9 +636,54 @@ async function parentRoutes(req: Request, env: Env, ctx: ExecutionContext, dev: 
     if (typeof b.aiWaitMinutes === "number" && b.aiWaitMinutes >= 1 && b.aiWaitMinutes <= 240) stmts.push(["aiWaitMinutes", Math.round(b.aiWaitMinutes)]);
     if (Array.isArray(b.standardChores)) stmts.push(["standardChores", choreList(b.standardChores)]);
     if (Array.isArray(b.hiddenChores)) stmts.push(["hiddenChores", choreList(b.hiddenChores, 100)]);
+    if (b.noSchoolIcsUrl === null || b.noSchoolIcsUrl === "") stmts.push(["noSchoolIcsUrl", ""]);
+    else if (typeof b.noSchoolIcsUrl === "string") {
+      const u = b.noSchoolIcsUrl.trim().replace(/^webcal:/i, "https:");
+      if (!/^https:\/\/\S{4,500}$/.test(u)) return fail(400, "The calendar link must start with https:// or webcal://");
+      stmts.push(["noSchoolIcsUrl", u]);
+    }
+    for (const k of ["penaltyLateMinutes", "penaltyMissedMinutes"] as const) {
+      if (typeof b[k] === "number" && b[k] >= 0 && b[k] <= 240) stmts.push([k, Math.round(b[k] as number)]);
+    }
+    if (!stmts.length) return json(await readSettings(env));
     await env.DB.batch(stmts.map(([k, v]) =>
       env.DB.prepare("INSERT INTO settings (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v").bind(k, JSON.stringify(v))));
-    return json(await readSettings(env));
+    const saved = await readSettings(env);
+    if (typeof b.noSchoolIcsUrl === "string" && saved.noSchoolIcsUrl) {
+      try { await R.syncNoSchool(env, saved.noSchoolIcsUrl); } catch (e) { return fail(400, `Saved, but the calendar didn't load: ${(e as Error).message}`); }
+    }
+    return json(saved);
+  }
+
+  // Day type for a date (default today): school, weekend, or holiday. null = back to automatic.
+  if (path === "/api/day-type" && m === "PUT") {
+    const b = await body(req);
+    const date = typeof b.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(b.date) ? b.date : today(env);
+    if (b.dayType === null) await env.DB.prepare("DELETE FROM day_overrides WHERE date = ?").bind(date).run();
+    else if (R.isDayType(b.dayType)) {
+      await env.DB.prepare("INSERT INTO day_overrides (date, day_type) VALUES (?, ?) ON CONFLICT(date) DO UPDATE SET day_type = excluded.day_type").bind(date, b.dayType).run();
+    } else return fail(400, "dayType must be school, weekend, holiday, or null");
+    await refreshAllKids(env, ctx, "Schedule changed", "Today's routines changed.");
+    return json(await familyView(env));
+  }
+
+  if (path === "/api/no-school/sync" && m === "POST") {
+    const url = (await readSettings(env)).noSchoolIcsUrl;
+    if (!url) return fail(400, "Add a no-school calendar link in Settings first.");
+    try { return json({ dates: await R.syncNoSchool(env, url) }); } catch (e) { return fail(502, `The calendar didn't load: ${(e as Error).message}`); }
+  }
+
+  // Shared chores that rotate weekly between kids.
+  if (path === "/api/shared-chores" && m === "POST") {
+    const b = await body(req);
+    const v = await sharedIn(env, b, true);
+    if (v instanceof Response) return v;
+    const id = randomId(9);
+    await env.DB.prepare("INSERT INTO shared_chores (id, title, slot, day_types, approval, carry, kid_ids, sort, created_at) " +
+      "VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(sort), 0) + 1 FROM shared_chores), ?)")
+      .bind(id, v.title, v.slot, JSON.stringify(v.dayTypes), v.approval, v.carry ? 1 : 0, JSON.stringify(v.kidIds), nowIso()).run();
+    await refreshAllKids(env, ctx, "Chores updated", "A shared chore changed.");
+    return json(await familyView(env));
   }
 
   if (path === "/api/kids" && m === "POST") {
@@ -584,7 +771,67 @@ async function parentRoutes(req: Request, env: Env, ctx: ExecutionContext, dev: 
     return json(await familyView(env));
   }
 
-  let mm = path.match(/^\/api\/kids\/([A-Za-z0-9_-]+)$/);
+  let mm = path.match(/^\/api\/shared-chores\/([A-Za-z0-9_-]+)$/);
+  if (mm && (m === "PATCH" || m === "DELETE")) {
+    const row = await env.DB.prepare("SELECT * FROM shared_chores WHERE id = ? AND active = 1").bind(mm[1]).first<R.SharedRow>();
+    if (!row) return fail(404, "chore not found");
+    if (m === "DELETE") {
+      await env.DB.prepare("UPDATE shared_chores SET active = 0 WHERE id = ?").bind(mm[1]).run();
+    } else {
+      const v = await sharedIn(env, await body(req), false);
+      if (v instanceof Response) return v;
+      await env.DB.prepare("UPDATE shared_chores SET title = ?, slot = ?, day_types = ?, approval = ?, carry = ?, kid_ids = ? WHERE id = ?").bind(
+        v.title ?? row.title, v.slot ?? row.slot, v.dayTypes ? JSON.stringify(v.dayTypes) : row.day_types, v.approval ?? row.approval,
+        v.carry === undefined ? row.carry : v.carry ? 1 : 0, v.kidIds ? JSON.stringify(v.kidIds) : row.kid_ids, mm[1]).run();
+    }
+    await refreshAllKids(env, ctx, "Chores updated", "A shared chore changed.");
+    return json(await familyView(env));
+  }
+
+  // Swap who has a shared chore today (or on `date`). kidId null = back to the rotation.
+  mm = path.match(/^\/api\/shared-chores\/([A-Za-z0-9_-]+)\/swap$/);
+  if (mm && m === "POST") {
+    const b = await body(req);
+    const date = typeof b.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(b.date) ? b.date : today(env);
+    if (b.kidId === null) {
+      await env.DB.prepare("DELETE FROM shared_swaps WHERE date = ? AND shared_id = ?").bind(date, mm[1]).run();
+    } else {
+      const kid = await env.DB.prepare("SELECT id FROM kids WHERE id = ?").bind(str(b.kidId, 40)).first();
+      if (!kid) return fail(404, "kid not found");
+      await env.DB.prepare("INSERT INTO shared_swaps (date, shared_id, kid_id) VALUES (?, ?, ?) ON CONFLICT(date, shared_id) DO UPDATE SET kid_id = excluded.kid_id")
+        .bind(date, mm[1], str(b.kidId, 40)).run();
+    }
+    await refreshAllKids(env, ctx, "Chores swapped", "Who has a shared chore changed today.");
+    return json(await familyView(env));
+  }
+
+  // A kid's routines: the full list of {slot, dayType, start | beforeBedtime, deadline, enabled}. Replaces all.
+  mm = path.match(/^\/api\/kids\/([A-Za-z0-9_-]+)\/routines$/);
+  if (mm && m === "PUT") {
+    const b = await body(req);
+    const kid = await env.DB.prepare("SELECT id FROM kids WHERE id = ?").bind(mm[1]).first();
+    if (!kid) return fail(404, "kid not found");
+    if (!Array.isArray(b.routines)) return fail(400, "routines must be a list");
+    const stmts = [env.DB.prepare("DELETE FROM routines WHERE kid_id = ?").bind(mm[1])];
+    const seen = new Set<string>();
+    for (const r of b.routines) {
+      if (!isObj(r) || !R.isSlot(r.slot) || !R.isDayType(r.dayType)) return fail(400, "each routine needs a slot and a dayType");
+      const k = `${r.slot}|${r.dayType}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      const start = typeof r.start === "string" && HHMM.test(r.start) ? r.start : null;
+      const before = typeof r.beforeBedtime === "number" && r.beforeBedtime >= 15 && r.beforeBedtime <= 720 ? Math.round(r.beforeBedtime) : null;
+      const deadline = typeof r.deadline === "string" && HHMM.test(r.deadline) ? r.deadline : null;
+      if (!start && before == null) return fail(400, `${R.SLOT_TITLES[r.slot]} needs a start time.`);
+      stmts.push(env.DB.prepare("INSERT INTO routines (kid_id, slot, day_type, start, before_bedtime, deadline, enabled) VALUES (?, ?, ?, ?, ?, ?, ?)")
+        .bind(mm[1], r.slot, r.dayType, start, start ? null : before, deadline, r.enabled === false ? 0 : 1));
+    }
+    await env.DB.batch(stmts);
+    ctx.waitUntil(notifyKid(env, mm[1], "Routines updated", "Your chore schedule changed."));
+    return json(await kidView(env, mm[1]));
+  }
+
+  mm = path.match(/^\/api\/kids\/([A-Za-z0-9_-]+)$/);
   if (mm && m === "PATCH") {
     const b = await body(req);
     const kid = await env.DB.prepare("SELECT id FROM kids WHERE id = ?").bind(mm[1]).first();
@@ -597,6 +844,13 @@ async function parentRoutes(req: Request, env: Env, ctx: ExecutionContext, dev: 
       const v = b[field];
       if (v === null || (typeof v === "string" && HHMM.test(v))) {
         await env.DB.prepare(`UPDATE kids SET ${col} = ? WHERE id = ?`).bind(v, mm[1]).run();
+      }
+    }
+    // Penalty minutes for this kid. null = the family setting.
+    for (const [field, col] of [["penaltyLate", "penalty_late"], ["penaltyMissed", "penalty_missed"]] as const) {
+      const v = b[field];
+      if (v === null || (typeof v === "number" && v >= 0 && v <= 240)) {
+        await env.DB.prepare(`UPDATE kids SET ${col} = ? WHERE id = ?`).bind(v === null ? null : Math.round(v as number), mm[1]).run();
       }
     }
     if (Array.isArray(b.reminders)) {
@@ -640,6 +894,7 @@ async function parentRoutes(req: Request, env: Env, ctx: ExecutionContext, dev: 
       "INSERT INTO days (kid_id, date, approved, decided_by, decided_at) VALUES (?, ?, ?, ?, ?) " +
       "ON CONFLICT(kid_id, date) DO UPDATE SET approved = excluded.approved, decided_by = excluded.decided_by, decided_at = excluded.decided_at",
     ).bind(mm[1], date, approve ? 1 : 0, dev.name, nowIso()).run();
+    if (approve) await R.clearCurrentGate(await world(env), mm[1], dev.name);
     ctx.waitUntil(notifyKid(env, mm[1], approve ? "Unlocked" : "Locked", approve ? `${dev.name} unlocked your apps.` : `${dev.name} locked your apps.`));
     return json(await kidView(env, mm[1]));
   }
@@ -650,8 +905,14 @@ async function parentRoutes(req: Request, env: Env, ctx: ExecutionContext, dev: 
     const title = str(b.title, 80);
     if (!title) return fail(400, "title required");
     const id = randomId(9);
-    await env.DB.prepare("INSERT INTO chores (id, kid_id, title, needs_photo, sort, created_at) VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(sort), 0) + 1 FROM chores WHERE kid_id = ?), ?)")
-      .bind(id, mm[1], title, b.needsPhoto === true ? 1 : 0, mm[1], nowIso()).run();
+    // Routine chores: slot, dayTypes, approval (self | photo | parent), carry. Without a slot: the daily list.
+    const slot = R.isSlot(b.slot) ? b.slot : null;
+    const approval = R.isApproval(b.approval) ? b.approval : b.needsPhoto === true ? "photo" : "parent";
+    const dayTypes = R.dayTypesIn(b.dayTypes) ?? [...R.DAY_TYPES];
+    await env.DB.prepare("INSERT INTO chores (id, kid_id, title, needs_photo, sort, created_at, slot, day_types, approval, carry) " +
+      "VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(sort), 0) + 1 FROM chores WHERE kid_id = ?), ?, ?, ?, ?, ?)")
+      .bind(id, mm[1], title, b.needsPhoto === true || approval === "photo" ? 1 : 0, mm[1], nowIso(), slot, JSON.stringify(dayTypes), approval, b.carry === false ? 0 : 1).run();
+    if (slot) ctx.waitUntil(notifyKid(env, mm[1], "Chores updated", "Your routine changed."));
     return json(await kidView(env, mm[1]));
   }
 
@@ -665,6 +926,13 @@ async function parentRoutes(req: Request, env: Env, ctx: ExecutionContext, dev: 
       const b = await body(req);
       if (typeof b.title === "string" && str(b.title, 80)) await env.DB.prepare("UPDATE chores SET title = ? WHERE id = ?").bind(str(b.title, 80), mm[1]).run();
       if (typeof b.needsPhoto === "boolean") await env.DB.prepare("UPDATE chores SET needs_photo = ? WHERE id = ?").bind(b.needsPhoto ? 1 : 0, mm[1]).run();
+      if (b.slot === null || R.isSlot(b.slot)) await env.DB.prepare("UPDATE chores SET slot = ? WHERE id = ?").bind(b.slot, mm[1]).run();
+      const dts = R.dayTypesIn(b.dayTypes);
+      if (dts) await env.DB.prepare("UPDATE chores SET day_types = ? WHERE id = ?").bind(JSON.stringify(dts), mm[1]).run();
+      if (R.isApproval(b.approval)) {
+        await env.DB.prepare("UPDATE chores SET approval = ?, needs_photo = ? WHERE id = ?").bind(b.approval, b.approval === "photo" ? 1 : 0, mm[1]).run();
+      }
+      if (typeof b.carry === "boolean") await env.DB.prepare("UPDATE chores SET carry = ? WHERE id = ?").bind(b.carry ? 1 : 0, mm[1]).run();
     }
     return json(await kidView(env, c.kid_id));
   }
@@ -689,8 +957,8 @@ async function parentRoutes(req: Request, env: Env, ctx: ExecutionContext, dev: 
     const sub = await env.DB.prepare("SELECT * FROM submissions WHERE id = ?").bind(mm[1]).first<SubRow>();
     if (!sub) return fail(404, "request not found");
     const approve = b.decision === "approve";
-    await decide(env, { ...sub, status: "pending" }, approve, dev.name, str(b.note, 300) || null);
-    if (!approve) {
+    await decide(env, { ...sub, status: "pending" }, approve, dev.name, str(b.note, 300) || null, 0, sub.status === "approved");
+    if (!approve && !sub.slot) {
       await env.DB.prepare("UPDATE days SET approved = 0, decided_by = ?, decided_at = ? WHERE kid_id = ? AND date = ?")
         .bind(dev.name, nowIso(), sub.kid_id, sub.date).run();
     }
@@ -710,6 +978,18 @@ async function scheduled(env: Env) {
       "SELECT * FROM submissions WHERE status = 'pending' AND ai_checked = 0 AND created_at <= ? ORDER BY created_at LIMIT 5",
     ).bind(cutoff).all<SubRow>();
     for (const s of due.results) await aiReview(env, s);
+  }
+
+  // Routines: close gates whose window ended (carry or miss their chores), and announce new ones.
+  try {
+    const w = await world(env, settings);
+    await R.closeDueGates(w, deps(env));
+    await R.announceOpeningGates(w, deps(env));
+  } catch (e) { console.error("routine tick failed", e); }
+
+  // Once an hour (minute 17): refresh the no-school calendar.
+  if (new Date().getUTCMinutes() === 17 && settings.noSchoolIcsUrl) {
+    try { await R.syncNoSchool(env, settings.noSchoolIcsUrl); } catch (e) { console.error("no-school calendar failed", e); }
   }
 
   // Once an hour (minute 7): forget photos older than a week (KV already expired them), and expired pairing codes.
