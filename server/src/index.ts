@@ -96,17 +96,17 @@ async function deviceFor(req: Request, env: Env): Promise<Device | null> {
 
 /* ---------- settings ---------- */
 
-interface Settings { photoProof: boolean; aiMode: "off" | "backup" | "always"; aiWaitMinutes: number; standardChores: string[] }
+interface Settings { photoProof: boolean; aiMode: "off" | "backup" | "always"; aiWaitMinutes: number; standardChores: string[]; hiddenChores: string[] }
 
 /** Chore names a parent keeps in Settings to pick from when adding a chore. */
-function choreList(v: unknown): string[] {
+function choreList(v: unknown, max = 50): string[] {
   if (!Array.isArray(v)) return [];
   const out: string[] = [];
   for (const x of v) {
     const t = typeof x === "string" ? x.trim().slice(0, 80) : "";
-    if (t && !out.includes(t)) out.push(t);
+    if (t && !out.some((o) => o.toLowerCase() === t.toLowerCase())) out.push(t);
   }
-  return out.slice(0, 50);
+  return out.slice(0, max);
 }
 
 async function readSettings(env: Env): Promise<Settings> {
@@ -116,7 +116,7 @@ async function readSettings(env: Env): Promise<Settings> {
   const aiMode = m.aiMode === "backup" || m.aiMode === "always" ? m.aiMode : "off";
   const wait = Number(m.aiWaitMinutes);
   return { photoProof: m.photoProof === true, aiMode, aiWaitMinutes: Number.isFinite(wait) ? wait : 15,
-    standardChores: choreList(m.standardChores) };
+    standardChores: choreList(m.standardChores), hiddenChores: choreList(m.hiddenChores, 100) };
 }
 
 /* ---------- reads ---------- */
@@ -493,6 +493,7 @@ async function parentRoutes(req: Request, env: Env, ctx: ExecutionContext, dev: 
     if (b.aiMode === "off" || b.aiMode === "backup" || b.aiMode === "always") stmts.push(["aiMode", b.aiMode]);
     if (typeof b.aiWaitMinutes === "number" && b.aiWaitMinutes >= 1 && b.aiWaitMinutes <= 240) stmts.push(["aiWaitMinutes", Math.round(b.aiWaitMinutes)]);
     if (Array.isArray(b.standardChores)) stmts.push(["standardChores", choreList(b.standardChores)]);
+    if (Array.isArray(b.hiddenChores)) stmts.push(["hiddenChores", choreList(b.hiddenChores, 100)]);
     await env.DB.batch(stmts.map(([k, v]) =>
       env.DB.prepare("INSERT INTO settings (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v").bind(k, JSON.stringify(v))));
     return json(await readSettings(env));
