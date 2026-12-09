@@ -127,6 +127,7 @@ struct Settings: Codable, Hashable {
     var photoProof: Bool
     var aiMode: String          // off | backup | always
     var aiWaitMinutes: Int
+    var standardChores: [String]? = nil   // chore names to pick from when adding a chore (nil from older servers)
 }
 
 struct KidStateResponse: Codable {
