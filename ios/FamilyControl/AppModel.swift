@@ -404,8 +404,10 @@ final class AppModel: ObservableObject {
 
     func addKid(_ name: String) async { await parentCall("POST", "/api/kids", ["name": name]) }
 
-    func addChore(kidId: String, title: String, needsPhoto: Bool) async {
+    /// lockUntilDone: the kid was already unlocked today, so lock again until the new chore is approved.
+    func addChore(kidId: String, title: String, needsPhoto: Bool, lockUntilDone: Bool = false) async {
         await parentCall("POST", "/api/kids/\(kidId)/chores", ["title": title, "needsPhoto": needsPhoto])
+        if lockUntilDone { await parentCall("POST", "/api/kids/\(kidId)/lock") }
     }
 
     func setNeedsPhoto(_ chore: ChoreDTO, _ on: Bool) async {
@@ -425,7 +427,8 @@ final class AppModel: ObservableObject {
 
     func saveSettings(_ s: Settings) async {
         await parentCall("PUT", "/api/settings",
-                         ["photoProof": s.photoProof, "aiMode": s.aiMode, "aiWaitMinutes": s.aiWaitMinutes])
+                         ["photoProof": s.photoProof, "aiMode": s.aiMode, "aiWaitMinutes": s.aiWaitMinutes,
+                          "standardChores": s.standardChores ?? []])
     }
 
     func makeCode(kidId: String?, parentName: String? = nil) async -> CodeResponse? {

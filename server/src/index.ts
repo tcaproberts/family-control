@@ -96,7 +96,18 @@ async function deviceFor(req: Request, env: Env): Promise<Device | null> {
 
 /* ---------- settings ---------- */
 
-interface Settings { photoProof: boolean; aiMode: "off" | "backup" | "always"; aiWaitMinutes: number }
+interface Settings { photoProof: boolean; aiMode: "off" | "backup" | "always"; aiWaitMinutes: number; standardChores: string[] }
+
+/** Chore names a parent keeps in Settings to pick from when adding a chore. */
+function choreList(v: unknown): string[] {
+  if (!Array.isArray(v)) return [];
+  const out: string[] = [];
+  for (const x of v) {
+    const t = typeof x === "string" ? x.trim().slice(0, 80) : "";
+    if (t && !out.includes(t)) out.push(t);
+  }
+  return out.slice(0, 50);
+}
 
 async function readSettings(env: Env): Promise<Settings> {
   const rows = await env.DB.prepare("SELECT k, v FROM settings").all<{ k: string; v: string }>();
@@ -104,7 +115,8 @@ async function readSettings(env: Env): Promise<Settings> {
   for (const r of rows.results) m[r.k] = JSON.parse(r.v);
   const aiMode = m.aiMode === "backup" || m.aiMode === "always" ? m.aiMode : "off";
   const wait = Number(m.aiWaitMinutes);
-  return { photoProof: m.photoProof === true, aiMode, aiWaitMinutes: Number.isFinite(wait) ? wait : 15 };
+  return { photoProof: m.photoProof === true, aiMode, aiWaitMinutes: Number.isFinite(wait) ? wait : 15,
+    standardChores: choreList(m.standardChores) };
 }
 
 /* ---------- reads ---------- */
@@ -480,6 +492,7 @@ async function parentRoutes(req: Request, env: Env, ctx: ExecutionContext, dev: 
     if (typeof b.photoProof === "boolean") stmts.push(["photoProof", b.photoProof]);
     if (b.aiMode === "off" || b.aiMode === "backup" || b.aiMode === "always") stmts.push(["aiMode", b.aiMode]);
     if (typeof b.aiWaitMinutes === "number" && b.aiWaitMinutes >= 1 && b.aiWaitMinutes <= 240) stmts.push(["aiWaitMinutes", Math.round(b.aiWaitMinutes)]);
+    if (Array.isArray(b.standardChores)) stmts.push(["standardChores", choreList(b.standardChores)]);
     await env.DB.batch(stmts.map(([k, v]) =>
       env.DB.prepare("INSERT INTO settings (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v").bind(k, JSON.stringify(v))));
     return json(await readSettings(env));
