@@ -16,6 +16,9 @@ KID=$(req POST /api/kids "$PARENT" -d '{"name":"Test Kid"}' | j "['kid']['id']")
 req POST /api/kids/$KID/chores "$PARENT" -d '{"title":"Make bed","needsPhoto":true}' >/dev/null
 req POST /api/kids/$KID/chores "$PARENT" -d '{"title":"Read 20 minutes"}' | j "['chores']"
 req PUT /api/settings "$PARENT" -d '{"photoProof":true,"aiMode":"backup","aiWaitMinutes":15}'; echo
+echo "   chore list: own chores dedupe case-insensitively, hidden list kept, older apps that omit it don't clear it"
+req PUT /api/settings "$PARENT" -d '{"standardChores":["Water plants","water plants"," "],"hiddenChores":["Shovel snow"]}' | python3 -c "import json,sys; d=json.load(sys.stdin); print('   own:', d['standardChores'], 'hidden:', d['hiddenChores'])"
+req PUT /api/settings "$PARENT" -d '{"photoProof":true}' | python3 -c "import json,sys; d=json.load(sys.stdin); print('   own:', d['standardChores'], 'hidden:', d['hiddenChores'])"
 
 echo "3. kid device pairing"
 KCODE=$(req POST /api/pair-codes "$PARENT" -d "{\"role\":\"kid\",\"kidId\":\"$KID\"}" | j "['code']")

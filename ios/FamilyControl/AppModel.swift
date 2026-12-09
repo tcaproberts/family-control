@@ -428,7 +428,7 @@ final class AppModel: ObservableObject {
     func saveSettings(_ s: Settings) async {
         await parentCall("PUT", "/api/settings",
                          ["photoProof": s.photoProof, "aiMode": s.aiMode, "aiWaitMinutes": s.aiWaitMinutes,
-                          "standardChores": s.standardChores ?? []])
+                          "standardChores": s.standardChores ?? [], "hiddenChores": s.hiddenChores ?? []])
     }
 
     func makeCode(kidId: String?, parentName: String? = nil) async -> CodeResponse? {

@@ -393,7 +393,8 @@ struct KidDetailView: View {
                 }
 
                 Section {
-                    let standard = (model.family?.settings.standardChores ?? []).filter { s in !v.chores.contains { $0.title == s } }
+                    let standard = (model.family?.settings ?? Settings(photoProof: false, aiMode: "off", aiWaitMinutes: 15))
+                        .choresToPick.filter { s in !v.chores.contains { $0.title.caseInsensitiveCompare(s) == .orderedSame } }
                     if !standard.isEmpty {
                         Picker("Standard chore", selection: $newChore) {
                             Text("Choose…").tag("")
@@ -412,8 +413,8 @@ struct KidDetailView: View {
                 } footer: {
                     if v.approved {
                         Text("\(v.kid.name) is already unlocked today. With the switch on, apps lock again until this chore is checked off and approved.")
-                    } else if (model.family?.settings.standardChores ?? []).isEmpty {
-                        Text("Save chores you use often in Settings to pick them from a list here.")
+                    } else {
+                        Text("Change which chores are in this menu, or add your own, in Settings → Chore list.")
                     }
                 }
                 Section {
@@ -607,7 +608,6 @@ struct ParentSettingsView: View {
     @EnvironmentObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @State private var settings = Settings(photoProof: false, aiMode: "off", aiWaitMinutes: 15)
-    @State private var newStandard = ""
     @State private var parentName = ""
     @State private var code: CodeResponse?
     @State private var confirmUnpair = false
@@ -637,17 +637,15 @@ struct ParentSettingsView: View {
                 }
 
                 Section {
-                    ForEach(settings.standardChores ?? [], id: \.self) { Text($0) }
-                        .onDelete { settings.standardChores?.remove(atOffsets: $0) }
-                    TextField("New standard chore (e.g. Make your bed)", text: $newStandard)
-                        .submitLabel(.done)
-                        .onSubmit(addStandard)
-                    Button("Add to list", action: addStandard)
-                        .disabled(newStandard.trimmingCharacters(in: .whitespaces).isEmpty)
+                    NavigationLink {
+                        ChoreListSettingsView(settings: $settings)
+                    } label: {
+                        LabeledContent("Chore list", value: "\(settings.choresToPick.count) shown")
+                    }
                 } header: {
-                    Text("Standard chores")
+                    Text("Chores")
                 } footer: {
-                    Text("Pick these from a list when adding a chore for a kid. Swipe left to remove one. Tap Save settings when done.")
+                    Text("Built-in chores plus your own, picked from a menu when adding a chore for a kid. Hide the ones you don't use.")
                 }
 
                 Section {
@@ -689,13 +687,6 @@ struct ParentSettingsView: View {
                 }
             }
         }
-    }
-
-    private func addStandard() {
-        let t = newStandard.trimmingCharacters(in: .whitespaces)
-        newStandard = ""
-        guard !t.isEmpty, !(settings.standardChores ?? []).contains(t) else { return }
-        settings.standardChores = (settings.standardChores ?? []) + [t]
     }
 
     private var aiFooter: String {
