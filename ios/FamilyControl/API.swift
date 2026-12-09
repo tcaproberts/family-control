@@ -83,6 +83,32 @@ struct DayPassDTO: Codable, Hashable {
     let skipBedtime: Bool
 }
 
+/// How many apps, categories, and websites a list holds.
+struct AppCounts: Codable, Hashable {
+    var apps = 0
+    var categories = 0
+    var sites = 0
+
+    var isEmpty: Bool { apps == 0 && categories == 0 && sites == 0 }
+    var summary: String { "\(apps) apps, \(categories) categories, \(sites) websites" }
+}
+
+/// Which apps lock on a kid's devices. block and allow are FamilyActivitySelections as base64 JSON,
+/// picked on a parent phone. onDevice counts what was picked on the kid's device itself.
+struct AppsDTO: Codable, Hashable {
+    var mode: String                    // blockChosen | allowOnlyChosen
+    var block: String?
+    var allow: String?
+    var updatedBy: String?
+    var updatedAt: String?
+    var onDevice: [String: AppCounts]?  // "block" / "allow"
+    var clearSeq: Int?
+
+    var lockMode: LockMode { LockMode(rawValue: mode) ?? .blockChosen }
+    func list(_ m: LockMode) -> String? { m == .blockChosen ? block : allow }
+    func onDevice(_ m: LockMode) -> AppCounts? { onDevice?[m == .blockChosen ? "block" : "allow"] }
+}
+
 struct KidView: Codable, Hashable, Identifiable {
     let kid: KidInfo
     let date: String
@@ -93,6 +119,7 @@ struct KidView: Codable, Hashable, Identifiable {
     let pause: PauseDTO
     var dayPass: DayPassDTO?
     var bonusMinutes: Int?
+    var apps: AppsDTO?
     var id: String { kid.id }
 }
 
@@ -112,6 +139,7 @@ struct KidStateResponse: Codable {
     let pause: PauseDTO
     var dayPass: DayPassDTO?
     var bonusMinutes: Int?
+    var apps: AppsDTO?
     let settings: Settings
 }
 
