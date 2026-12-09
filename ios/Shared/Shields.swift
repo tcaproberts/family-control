@@ -88,8 +88,9 @@ enum Shields {
     /// (to show the app picker), and must never lock itself.
     static var isKidDevice: Bool { AppGroup.defaults.string(forKey: "role") == "kid" }
 
-    static func apply(_ state: FamilyState) {
-        guard isKidDevice, state.lockReason() != nil else {
+    /// `now` lets the Monitor look a few seconds ahead: the system can wake it a moment before a gate opens or closes.
+    static func apply(_ state: FamilyState, now: Date = .now) {
+        guard isKidDevice, state.lockReason(now: now) != nil else {
             store.clearAllSettings()
             return
         }

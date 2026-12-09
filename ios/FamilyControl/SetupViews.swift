@@ -217,6 +217,7 @@ struct StatusBanner: View {
     let reason: LockReason?
     var pendingText: String?
     var dayPass = false
+    var gateTitle: String?
 
     var body: some View {
         let (text, symbol, color): (String, String, Color) = {
@@ -224,6 +225,7 @@ struct StatusBanner: View {
             case .none: return dayPass ? ("Day Pass. Enjoy!", "ticket.fill", .purple) : ("Unlocked. Enjoy!", "lock.open.fill", .green)
             case .bedtime: return ("Bedtime. Screens are off.", "moon.stars.fill", .indigo)
             case .paused: return ("Paused for family time", "pause.circle.fill", .orange)
+            case .routine: return (pendingText ?? "\(gateTitle ?? "Routine") chores first", pendingText == nil ? "checklist" : "hourglass", pendingText == nil ? .red : .blue)
             case .choresDue: return (pendingText ?? "Chores first", pendingText == nil ? "lock.fill" : "hourglass", pendingText == nil ? .red : .blue)
             }
         }()

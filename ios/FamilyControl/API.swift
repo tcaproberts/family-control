@@ -21,6 +21,171 @@ struct ChoreDTO: Codable, Hashable, Identifiable {
     let id: String
     var title: String
     var needsPhoto: Bool
+    // Routine chores only (nil on the daily list).
+    var slot: String?
+    var dayTypes: [String]?
+    var approval: String?      // self | photo | parent
+    var carry: Bool?
+}
+
+// MARK: Scheduled routines
+
+enum Routine {
+    static let slots = ["morning", "after_school", "evening"]
+    static let dayTypes = ["school", "weekend", "holiday"]
+    static let approvals = ["self", "photo", "parent"]
+
+    static func slotTitle(_ s: String) -> String {
+        switch s {
+        case "morning": return "Morning"
+        case "after_school": return "After school"
+        case "evening": return "Evening"
+        default: return s
+        }
+    }
+
+    static func dayTypeTitle(_ d: String) -> String {
+        switch d {
+        case "school": return "School day"
+        case "weekend": return "Weekend"
+        case "holiday": return "Holiday"
+        default: return d
+        }
+    }
+
+    static func approvalTitle(_ a: String) -> String {
+        switch a {
+        case "self": return "Self-check"
+        case "photo": return "Photo"
+        case "parent": return "Parent approves"
+        default: return a
+        }
+    }
+
+    static func approvalHelp(_ a: String) -> String {
+        switch a {
+        case "self": return "Tapping done unlocks right away."
+        case "photo": return "A photo unlocks right away. You can send it back later."
+        default: return "Stays locked until a parent approves."
+        }
+    }
+}
+
+/// One routine's times for one day type.
+struct RoutineConfigDTO: Codable, Hashable {
+    var slot: String
+    var dayType: String
+    var start: String?          // HH:MM; nil when anchored to bedtime
+    var beforeBedtime: Int?     // minutes before bedtime
+    var deadline: String?       // HH:MM; nil = until the next routine or bedtime
+    var enabled: Bool
+
+    var json: [String: Any] {
+        var d: [String: Any] = ["slot": slot, "dayType": dayType, "enabled": enabled]
+        if let start { d["start"] = start } else if let beforeBedtime { d["beforeBedtime"] = beforeBedtime }
+        if let deadline { d["deadline"] = deadline }
+        return d
+    }
+}
+
+struct GateChoreDTO: Codable, Hashable, Identifiable {
+    let id: String             // chore id, or s:<shared chore id>
+    let title: String
+    let approval: String
+    let carry: Bool
+    let shared: Bool
+    let carried: Bool          // moved here from an earlier routine today
+    let late: Bool             // costs the late penalty once done
+    let done: Bool
+}
+
+struct GateSubmissionDTO: Codable, Hashable {
+    let id: String
+    let status: String         // pending | approved | sent_back
+    let note: String?
+    let decidedBy: String?
+    var items: [SubmissionItem]?
+}
+
+struct GateDTO: Codable, Hashable, Identifiable {
+    let slot: String
+    let title: String
+    let start: String
+    let end: String
+    let status: String         // upcoming | open | pending | cleared | missed | skipped | closing
+    let chores: [GateChoreDTO]
+    let submission: GateSubmissionDTO?
+    var id: String { slot }
+    var startDate: Date? { ISO.parse(start) }
+    var endDate: Date? { ISO.parse(end) }
+    var timeRange: String {
+        guard let a = startDate, let b = endDate else { return "" }
+        return "\(a.formatted(date: .omitted, time: .shortened))–\(b.formatted(date: .omitted, time: .shortened))"
+    }
+    var isActionable: Bool { ["upcoming", "open"].contains(status) && (endDate.map { $0 > .now } ?? false) }
+}
+
+struct PlanWindowDTO: Codable, Hashable {
+    let key: String
+    let slot: String
+    let start: String
+    let end: String
+}
+
+struct RoutineLogDTO: Codable, Hashable, Identifiable {
+    let id: String
+    let title: String
+    let slot: String
+    let status: String         // done | missed
+    let late: Bool
+    let penalty: Int
+}
+
+struct RoutineViewDTO: Codable, Hashable {
+    let on: Bool
+    let date: String
+    let dayType: String
+    var dayTypeSource: String?
+    var dayTypeNote: String?
+    let gates: [GateDTO]
+    let plan: [PlanWindowDTO]
+    var current: String?
+    let locked: Bool
+    let penaltyMinutes: Int
+    let log: [RoutineLogDTO]
+
+    var windows: [GateWindow] {
+        plan.compactMap { p in
+            guard let a = ISO.parse(p.start), let b = ISO.parse(p.end) else { return nil }
+            return GateWindow(key: p.key, slot: p.slot, start: a, end: b)
+        }
+    }
+}
+
+struct PenaltiesDTO: Codable, Hashable {
+    var late: Int?
+    var missed: Int?
+}
+
+struct SharedChoreDTO: Codable, Hashable, Identifiable {
+    let id: String
+    var title: String
+    var slot: String
+    var dayTypes: [String]
+    var approval: String
+    var carry: Bool
+    var kidIds: [String]
+    var today: String?         // kid id with it today
+    var swapped: Bool
+}
+
+struct FamilyRoutinesDTO: Codable, Hashable {
+    let date: String
+    let dayType: String
+    let dayTypeSource: String  // override | calendar | weekend | default
+    var dayTypeNote: String?
+    let week: Int
+    let shared: [SharedChoreDTO]
 }
 
 struct SubmissionItem: Codable, Hashable {
@@ -47,8 +212,9 @@ struct Submission: Codable, Hashable, Identifiable {
     let decidedBy: String?
     let createdAt: String
     let ai: [AIItem]?
+    let slot: String?           // the routine gate it was for (nil = the daily list)
 
-    enum CodingKeys: String, CodingKey { case id, kidId, date, items, status, note, decidedBy, createdAt, ai }
+    enum CodingKeys: String, CodingKey { case id, kidId, date, items, status, note, decidedBy, createdAt, ai, slot }
 
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -61,6 +227,7 @@ struct Submission: Codable, Hashable, Identifiable {
         decidedBy = try c.decodeIfPresent(String.self, forKey: .decidedBy)
         createdAt = try c.decode(String.self, forKey: .createdAt)
         ai = try? c.decodeIfPresent([AIItem].self, forKey: .ai)   // can also be {"skipped": ...}
+        slot = try c.decodeIfPresent(String.self, forKey: .slot)
     }
 }
 
@@ -120,6 +287,10 @@ struct KidView: Codable, Hashable, Identifiable {
     var dayPass: DayPassDTO?
     var bonusMinutes: Int?
     var apps: AppsDTO?
+    var routineChores: [ChoreDTO]?
+    var routines: [RoutineConfigDTO]?
+    var routine: RoutineViewDTO?
+    var penalties: PenaltiesDTO?
     var id: String { kid.id }
 }
 
@@ -129,6 +300,9 @@ struct Settings: Codable, Hashable {
     var aiWaitMinutes: Int
     var standardChores: [String]? = nil   // the family's own chores, added to the built-in list (nil from older servers)
     var hiddenChores: [String]? = nil     // built-in or own chores left out of the "Add chore" menu
+    var noSchoolIcsUrl: String? = nil     // calendar of no-school days for routines
+    var penaltyLateMinutes: Int? = nil
+    var penaltyMissedMinutes: Int? = nil
 }
 
 struct KidStateResponse: Codable {
@@ -142,12 +316,14 @@ struct KidStateResponse: Codable {
     var dayPass: DayPassDTO?
     var bonusMinutes: Int?
     var apps: AppsDTO?
+    var routine: RoutineViewDTO?
     let settings: Settings
 }
 
 struct FamilyResponse: Codable {
     let kids: [KidView]
     let settings: Settings
+    var routines: FamilyRoutinesDTO?
 }
 
 struct PairResponse: Codable {

@@ -24,7 +24,7 @@ class Monitor: DeviceActivityMonitor {
             state.pauseFrom = nil
         }
         StateStore.save(state)
-        Shields.apply(state)
+        Shields.apply(state, now: activity.isGate ? .now.addingTimeInterval(30) : .now)
     }
 
     override func intervalDidEnd(for activity: DeviceActivityName) {
@@ -37,9 +37,14 @@ class Monitor: DeviceActivityMonitor {
             state.pausedUntil = nil
         } else if activity == .dayPass {
             state.dayPassDate = nil   // midnight: a skipped bedtime locks again
+        } else if activity.isGate {
+            // A routine gate closed: drop past windows and schedule the next ones.
+            state.gateWindows = state.gateWindows?.filter { $0.end > .now }
+            StateStore.save(state)
+            Schedules.startGates(state)
         }
         StateStore.save(state)
-        Shields.apply(state)
+        Shields.apply(state, now: activity.isGate ? .now.addingTimeInterval(30) : .now)
     }
 
     /// 1 minute before a Lock In countdown ends.

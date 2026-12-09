@@ -6,10 +6,28 @@ enum AppGroup {
     static var defaults: UserDefaults { UserDefaults(suiteName: id) ?? .standard }
 }
 
-/// Why the device is locked. Precedence: bedtime > paused > chores due.
-/// A Day Pass removes "chores due", and also bedtime when the parent chose "skip bedtime tonight".
+/// Why the device is locked. Precedence: bedtime > paused > routine gate > chores due.
+/// A Day Pass removes routine gates and "chores due", and also bedtime when the parent chose "skip bedtime tonight".
 enum LockReason: String, Codable {
-    case bedtime, paused, choresDue
+    case bedtime, paused, routine, choresDue
+}
+
+/// One scheduled routine gate (Morning, After school, Evening): screens lock from start to end
+/// unless its chores are done. The server sends the coming week's gates, so this works offline.
+struct GateWindow: Codable, Equatable, Hashable {
+    var key: String        // "YYYY-MM-DD|slot"
+    var slot: String       // morning | after_school | evening
+    var start: Date
+    var end: Date
+
+    var title: String {
+        switch slot {
+        case "morning": return "Morning"
+        case "after_school": return "After school"
+        case "evening": return "Evening"
+        default: return "Routine"
+        }
+    }
 }
 
 /// What the kid's device knows. The server is the source of truth for approval and pause;
@@ -30,6 +48,8 @@ struct FamilyState: Codable, Equatable {
     var weekendBedtimeEnd: DateComponents?
     var dayPassDate: String?                   // YYYY-MM-DD the Day Pass is for
     var dayPassSkipsBedtime: Bool?
+    var routinesOn: Bool?                      // this kid uses scheduled routines instead of the daily gate
+    var gateWindows: [GateWindow]?             // gates still to clear, today and the coming week
 
     // The kid's checklist for today (local until sent).
     var date = ""
@@ -41,8 +61,17 @@ struct FamilyState: Codable, Equatable {
         let pass = dayPassActive(now: now)
         if inBedtime && !(pass && dayPassSkipsBedtime == true) { return .bedtime }
         if pauseStarted(now: now) { return .paused }
+        if routinesOn == true {
+            return !pass && currentGate(now: now) != nil ? .routine : nil
+        }
         if !approved && !pass { return .choresDue }
         return nil
+    }
+
+    /// The routine gate open right now, if its chores aren't done yet.
+    func currentGate(now: Date = .now) -> GateWindow? {
+        guard routinesOn == true else { return nil }
+        return (gateWindows ?? []).first { $0.start <= now && now < $0.end }
     }
 
     var hasWeekendBedtime: Bool { weekendBedtimeStart != nil || weekendBedtimeEnd != nil }

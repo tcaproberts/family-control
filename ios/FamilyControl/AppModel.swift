@@ -184,6 +184,15 @@ final class AppModel: ObservableObject {
             s.inBedtime = s.isBedtime()
         }
         if let r = k.kid.reminders, r != s.reminders { s.reminders = r }
+
+        // Scheduled routines: the gates still to clear, today and the coming week.
+        let on = k.routine?.on == true
+        let windows = on ? (k.routine?.windows ?? []) : []
+        if s.routinesOn != on || (s.gateWindows ?? []) != windows {
+            s.routinesOn = on
+            s.gateWindows = windows
+            if authStatus == .approved { Schedules.startGates(s) }
+        }
         if let apps = k.apps { applyApps(apps) }
         // A sent-back request clears the photos that need retaking.
         if let sub = k.submission, sub.status == "sent_back" {
@@ -200,6 +209,7 @@ final class AppModel: ObservableObject {
             try await AuthorizationCenter.shared.requestAuthorization(for: child ? .child : .individual)
             _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
             try Schedules.startBedtime(state)
+            Schedules.startGates(state)
             lastError = nil
         } catch {
             let ns = error as NSError
@@ -258,12 +268,52 @@ final class AppModel: ObservableObject {
 
     func isDone(_ chore: ChoreDTO) -> Bool { state.doneIds.contains(chore.id) }
 
-    func toggle(_ chore: ChoreDTO) {
-        if let i = state.doneIds.firstIndex(of: chore.id) {
+    func toggle(_ chore: ChoreDTO) { toggle(id: chore.id) }
+
+    func toggle(id: String) {
+        if let i = state.doneIds.firstIndex(of: id) {
             state.doneIds.remove(at: i)
         } else {
-            state.doneIds.append(chore.id)
+            state.doneIds.append(id)
         }
+    }
+
+    // MARK: Routine gates (kid device)
+
+    var routine: RoutineViewDTO? { kidState?.routine?.on == true ? kidState?.routine : nil }
+
+    func isDone(_ c: GateChoreDTO) -> Bool { c.done || state.doneIds.contains(c.id) }
+
+    func gateReady(_ gate: GateDTO) -> Bool {
+        let left = gate.chores.filter { !$0.done }
+        return !left.isEmpty && left.allSatisfy { isDone($0) && ($0.approval != "photo" || state.photoKeys[$0.id] != nil) }
+    }
+
+    func attachPhoto(_ image: UIImage, toGateChore id: String) async {
+        guard let jpeg = image.resizedJPEG(maxSide: 1280, quality: 0.6) else { return }
+        uploading.insert(id)
+        defer { uploading.remove(id) }
+        do {
+            state.photoKeys[id] = try await API.shared.uploadPhoto(jpeg)
+            if !state.doneIds.contains(id) { state.doneIds.append(id) }
+            lastError = nil
+        } catch { lastError = error.localizedDescription }
+    }
+
+    /// Send a routine's chores. Self-check and photo chores unlock right away; parent-approve ones wait.
+    func submit(gate: GateDTO) async {
+        busy = true
+        defer { busy = false }
+        let items: [[String: Any]] = gate.chores.filter { !$0.done }.map { c in
+            var d: [String: Any] = ["choreId": c.id]
+            if let k = state.photoKeys[c.id] { d["photoKey"] = k }
+            return d
+        }
+        do {
+            let _: OK = try await API.shared.send("POST", "/api/kid/submit", ["slot": gate.slot, "items": items])
+            lastError = nil
+        } catch { lastError = error.localizedDescription }
+        await refresh()
     }
 
     func photoNeeded(_ chore: ChoreDTO) -> Bool { (kidState?.settings.photoProof ?? false) && chore.needsPhoto }
@@ -317,16 +367,73 @@ final class AppModel: ObservableObject {
 
     /// bonus: extra minutes for a good attitude ("Approve +5 min").
     func decide(_ sub: Submission, approve: Bool, note: String? = nil, bonus: Int = 0) async {
+        await decide(id: sub.id, approve: approve, note: note, bonus: bonus)
+    }
+
+    func decide(id: String, approve: Bool, note: String? = nil, bonus: Int = 0) async {
         var b: [String: Any] = ["decision": approve ? "approve" : "send_back"]
         if let note, !note.isEmpty { b["note"] = note }
         if approve && bonus > 0 { b["bonusMinutes"] = bonus }
-        await parentCall("POST", "/api/submissions/\(sub.id)/decide", b)
+        await parentCall("POST", "/api/submissions/\(id)/decide", b)
     }
 
     func overrule(_ sub: Submission, approve: Bool, note: String? = nil) async {
+        await overrule(id: sub.id, approve: approve, note: note)
+    }
+
+    func overrule(id: String, approve: Bool, note: String? = nil) async {
         var b: [String: Any] = ["decision": approve ? "approve" : "send_back"]
         if let note, !note.isEmpty { b["note"] = note }
-        await parentCall("POST", "/api/submissions/\(sub.id)/overrule", b)
+        await parentCall("POST", "/api/submissions/\(id)/overrule", b)
+    }
+
+    // MARK: Routines (parent phone)
+
+    /// Replaces all of a kid's routine times (every slot and day type).
+    func setRoutines(kidId: String, _ routines: [RoutineConfigDTO]) async {
+        await parentCall("PUT", "/api/kids/\(kidId)/routines", ["routines": routines.map(\.json)])
+    }
+
+    func addRoutineChore(kidId: String, title: String, slot: String, approval: String, carry: Bool, dayTypes: [String]) async {
+        await parentCall("POST", "/api/kids/\(kidId)/chores",
+                         ["title": title, "slot": slot, "approval": approval, "carry": carry, "dayTypes": dayTypes])
+    }
+
+    func updateRoutineChore(_ chore: ChoreDTO, approval: String? = nil, carry: Bool? = nil, dayTypes: [String]? = nil) async {
+        var b: [String: Any] = [:]
+        if let approval { b["approval"] = approval }
+        if let carry { b["carry"] = carry }
+        if let dayTypes { b["dayTypes"] = dayTypes }
+        await parentCall("PATCH", "/api/chores/\(chore.id)", b)
+    }
+
+    func saveShared(_ c: SharedChoreDTO, isNew: Bool) async {
+        let b: [String: Any] = ["title": c.title, "slot": c.slot, "dayTypes": c.dayTypes, "approval": c.approval,
+                                "carry": c.carry, "kidIds": c.kidIds]
+        await parentCall(isNew ? "POST" : "PATCH", isNew ? "/api/shared-chores" : "/api/shared-chores/\(c.id)", b)
+    }
+
+    func deleteShared(_ c: SharedChoreDTO) async { await parentCall("DELETE", "/api/shared-chores/\(c.id)") }
+
+    /// kidId nil = back to the weekly rotation.
+    func swapShared(_ c: SharedChoreDTO, to kidId: String?) async {
+        await parentCall("POST", "/api/shared-chores/\(c.id)/swap", ["kidId": kidId ?? NSNull()])
+    }
+
+    /// dayType nil = automatic (calendar, weekend, or school day).
+    func setDayType(_ dayType: String?) async {
+        await parentCall("PUT", "/api/day-type", ["dayType": dayType ?? NSNull()])
+    }
+
+    func setPenalties(kidId: String, late: Int?, missed: Int?) async {
+        await parentCall("PATCH", "/api/kids/\(kidId)", ["penaltyLate": late ?? NSNull(), "penaltyMissed": missed ?? NSNull()])
+    }
+
+    /// Routine requests waiting for a parent (a parent-approve chore, like homework).
+    var pendingRoutineRequests: [(KidView, GateDTO)] {
+        (family?.kids ?? []).flatMap { k in
+            (k.routine?.gates ?? []).filter { $0.submission?.status == "pending" }.map { (k, $0) }
+        }
     }
 
     func setLocked(_ kid: KidInfo, locked: Bool) async {
@@ -426,9 +533,12 @@ final class AppModel: ObservableObject {
     }
 
     func saveSettings(_ s: Settings) async {
-        await parentCall("PUT", "/api/settings",
-                         ["photoProof": s.photoProof, "aiMode": s.aiMode, "aiWaitMinutes": s.aiWaitMinutes,
-                          "standardChores": s.standardChores ?? [], "hiddenChores": s.hiddenChores ?? []])
+        var b: [String: Any] = ["photoProof": s.photoProof, "aiMode": s.aiMode, "aiWaitMinutes": s.aiWaitMinutes,
+                                "standardChores": s.standardChores ?? [], "hiddenChores": s.hiddenChores ?? []]
+        if let u = s.noSchoolIcsUrl { b["noSchoolIcsUrl"] = u }
+        if let m = s.penaltyLateMinutes { b["penaltyLateMinutes"] = m }
+        if let m = s.penaltyMissedMinutes { b["penaltyMissedMinutes"] = m }
+        await parentCall("PUT", "/api/settings", b)
     }
 
     func makeCode(kidId: String?, parentName: String? = nil) async -> CodeResponse? {
