@@ -18,6 +18,10 @@ class Monitor: DeviceActivityMonitor {
             notify(title: "\(Schedules.windDownMinutes) minutes to bedtime",
                    body: state.reminders.isEmpty ? "Save your game and start wrapping up."
                                                  : "Time to: " + list(state.reminders))
+        } else if activity == .pause {
+            // The pause (or the end of a Lock In countdown) starts now. The schedule is rounded to the
+            // second and the system can call this a moment early, so don't let pauseFrom keep it unlocked.
+            state.pauseFrom = nil
         }
         StateStore.save(state)
         Shields.apply(state)
