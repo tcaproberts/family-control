@@ -3,6 +3,7 @@
 import { sendPush, type PushTarget } from "./apns";
 import { reviewPhoto, type PhotoVerdict } from "./gemini";
 import * as R from "./routines";
+import { pcView } from "./pc";
 
 export interface Env {
   DB: D1Database;
@@ -392,6 +393,13 @@ async function handle(req: Request, env: Env, ctx: ExecutionContext): Promise<Re
 
   if (path === "/" || path === "/api/health") return json({ ok: true, app: "family-control" });
 
+  // Windows PC setup: `irm https://family.sugarwatch.net/pc | iex` in an admin PowerShell.
+  if (path === "/pc" && m === "GET") {
+    const r = await fetch("https://raw.githubusercontent.com/tcaproberts/family-control/main/windows/install.ps1");
+    if (!r.ok) return fail(502, "Couldn't fetch the installer. Try again in a minute.");
+    return new Response(await r.text(), { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+  }
+
   // Pairing: a code from a parent (or the setup script) turns into a device token.
   if (path === "/api/pair" && m === "POST") {
     const b = await body(req);
@@ -492,12 +500,25 @@ async function makeCode(env: Env, role: Role, name: string, kidId: string | null
   return { code, expiresAt };
 }
 
+/** A kid device's state, plus `pc`: the lock decision worked out for the Windows PC agent. */
+async function kidStateOut(env: Env, kidId: string): Promise<Response> {
+  const v = await kidView(env, kidId);
+  if (!v) return fail(404, "kid not found");
+  const k = v.kid;
+  const pc = pcView({
+    tz: env.TZ,
+    kid: { name: k.name, bedtime_start: k.bedtimeStart, bedtime_end: k.bedtimeEnd, weekend_bedtime_start: k.weekendBedtimeStart, weekend_bedtime_end: k.weekendBedtimeEnd },
+    approved: v.approved, dayPass: v.dayPass, pause: v.pause, routine: v.routine,
+    choresLeft: v.submission?.status === "pending" ? 0 : v.chores.length,
+  });
+  return json({ ...v, pc, serverTime: nowIso(), settings: await readSettings(env) });
+}
+
 async function kidRoutes(req: Request, env: Env, ctx: ExecutionContext, dev: Device, path: string, m: string): Promise<Response> {
   const kidId = dev.kidId!;
 
   if (path === "/api/kid/state" && m === "GET") {
-    const v = await kidView(env, kidId);
-    return v ? json({ ...v, settings: await readSettings(env) }) : fail(404, "kid not found");
+    return kidStateOut(env, kidId);
   }
 
   // The kid's device, from its PIN-protected settings: change the lock mode, and report how many
@@ -511,8 +532,7 @@ async function kidRoutes(req: Request, env: Env, ctx: ExecutionContext, dev: Dev
     }
     const counts = countsIn(b.counts);
     if (counts) await env.DB.prepare("UPDATE kids SET device_apps = ? WHERE id = ?").bind(JSON.stringify(counts), kidId).run();
-    const v = await kidView(env, kidId);
-    return v ? json({ ...v, settings: await readSettings(env) }) : fail(404, "kid not found");
+    return kidStateOut(env, kidId);
   }
 
   if (path === "/api/kid/photo" && m === "POST") {
