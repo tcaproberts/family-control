@@ -8,6 +8,19 @@ export interface PushMessage {
   data?: Record<string, unknown>;
   category?: string;          // notification actions, e.g. APPROVAL → Approve / Send back
   contentAvailable?: boolean; // wake the app briefly so it can refresh its locks
+  mutableContent?: boolean;   // run the app's Notification Service Extension on the alert push
+}
+
+/** Apple's limit for one notification payload. */
+export const APNS_MAX_BYTES = 4096;
+
+/** The alert payload exactly as sendPush builds it, to check its size before sending. */
+export function alertPayload(msg: PushMessage): string {
+  const aps: Record<string, unknown> = { alert: { title: msg.title, body: msg.body }, sound: "default" };
+  if (msg.category) aps.category = msg.category;
+  if (msg.contentAvailable) aps["content-available"] = 1;
+  if (msg.mutableContent) aps["mutable-content"] = 1;
+  return JSON.stringify({ aps, ...(msg.data ?? {}) });
 }
 
 let cached: { jwt: string; at: number } | null = null;
@@ -35,15 +48,11 @@ export async function sendPush(env: Env, targets: PushTarget[], msg: PushMessage
   if (!targets.length) return;
   const jwt = await providerToken(env);
   if (!jwt) return; // push not set up yet; apps refresh when opened
-  const aps: Record<string, unknown> = { alert: { title: msg.title, body: msg.body }, sound: "default" };
-  if (msg.category) aps.category = msg.category;
-  if (msg.contentAvailable) aps["content-available"] = 1;
-  const alertPayload = JSON.stringify({ aps, ...(msg.data ?? {}) });
   // A kid's phone must refresh even when its notifications are turned off. An alert push can't wake
   // the app then, so a silent background push goes along with it (Apple requires priority 5 for those).
   const silentPayload = JSON.stringify({ aps: { "content-available": 1 }, ...(msg.data ?? {}) });
   const sends: { payload: string; type: "alert" | "background"; priority: string }[] = [
-    { payload: alertPayload, type: "alert", priority: "10" },
+    { payload: alertPayload(msg), type: "alert", priority: "10" },
   ];
   if (msg.contentAvailable) sends.push({ payload: silentPayload, type: "background", priority: "5" });
   await Promise.all(targets.flatMap((t) => sends.map(async (s) => {
