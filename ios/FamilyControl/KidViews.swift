@@ -248,7 +248,7 @@ struct KidDeviceSettings: View {
                 } header: {
                     Text("Health and safety")
                 } footer: {
-                    Text("These apps stay open during every lock (chores, pauses, bedtime) in both modes, and nothing a parent changes remotely removes them. Pick medical apps such as Dexcom or another CGM app. If an app isn't in Apple's list (apps you build yourself, like Loop, aren't), Apple doesn't show it here; lock the device once and open that app to check it still works.")
+                    Text("These apps stay open during every lock (chores, pauses, bedtime) in both modes, and nothing a parent changes remotely removes them. Pick medical apps such as Dexcom or another CGM app. Search for Loop by name in Apple's list. If an app doesn't show up there, lock the device once and open that app to check it still works.")
                 }
                 Section {
                     Button("Unpair this device", role: .destructive) { confirmUnpair = true }

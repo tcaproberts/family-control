@@ -114,6 +114,8 @@ struct KidRow: View {
 
     var body: some View {
         let (text, color): (String, Color) = {
+            // Same order as the kid's device: bedtime wins over everything but a Day Pass that skips it.
+            if view.inBedtime() { return ("Bedtime", .indigo) }
             if view.pause.isActive { return ("Paused", .orange) }
             if view.pause.isCountingDown, let at = view.pause.fromDate {
                 return ("Locks at \(at.formatted(date: .omitted, time: .shortened))", .orange)

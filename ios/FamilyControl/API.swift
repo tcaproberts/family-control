@@ -292,6 +292,18 @@ struct KidView: Codable, Hashable, Identifiable {
     var routine: RoutineViewDTO?
     var penalties: PenaltiesDTO?
     var id: String { kid.id }
+
+    /// Whether the kid's device is in its bedtime lock now, worked out the way the device does it
+    /// (FamilyState.isBedtime), so the parent list doesn't say "Unlocked" while the phone is locked.
+    func inBedtime(now: Date = .now) -> Bool {
+        if dayPass?.active == true && dayPass?.skipBedtime == true { return false }
+        var s = FamilyState()
+        if let a = kid.bedtimeStart.flatMap(FamilyState.components) { s.bedtimeStart = a }
+        if let b = kid.bedtimeEnd.flatMap(FamilyState.components) { s.bedtimeEnd = b }
+        s.weekendBedtimeStart = kid.weekendBedtimeStart.flatMap(FamilyState.components)
+        s.weekendBedtimeEnd = kid.weekendBedtimeEnd.flatMap(FamilyState.components)
+        return s.isBedtime(now: now)
+    }
 }
 
 struct Settings: Codable, Hashable {
