@@ -20,6 +20,7 @@ targets:
       - target: Monitor
       - target: ShieldConfig
       - target: ShieldAction
+      - target: NotificationService
     entitlements:
       path: FamilyControl/FamilyControl.entitlements
       properties:
@@ -111,3 +112,27 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: net.sugarwatch.familycontrol.shieldaction
+
+  # Applies the lock state carried in an alert push (mutable-content) while the app is closed.
+  # Family Controls + App Group so it can write ManagedSettingsStore; see NotificationService.swift.
+  NotificationService:
+    type: app-extension
+    platform: iOS
+    sources: [NotificationService, Shared]
+    entitlements:
+      path: NotificationService/NotificationService.entitlements
+      properties:
+        com.apple.developer.family-controls: true
+        com.apple.security.application-groups: [group.net.sugarwatch.familycontrol]
+    info:
+      path: NotificationService/Info.plist
+      properties:
+        CFBundleDisplayName: Family Control Notifications
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.usernotifications.service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: net.sugarwatch.familycontrol.notificationservice
