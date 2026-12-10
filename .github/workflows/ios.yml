@@ -153,3 +153,24 @@ jobs:
       - name: Remove key
         if: always()
         run: rm -rf "$RUNNER_TEMP/keys"
+
+  # After a TestFlight upload, wait for Apple to process the build and add it to the
+  # internal "Family" group (no review needed). Runs on Linux to save macOS minutes.
+  testflight-group:
+    needs: build
+    if: github.event_name == 'push' || inputs.target == 'testflight'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install --quiet "pyjwt[crypto]"
+      - name: Add build to Family
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          printf '%s\n' "$ASC_KEY_P8" > "$RUNNER_TEMP/AuthKey.p8"
+          ASC_KEY_PATH="$RUNNER_TEMP/AuthKey.p8" python3 ios/scripts/testflight_groups.py \
+            --build "${{ github.run_number }}" --groups Family
+          rm -f "$RUNNER_TEMP/AuthKey.p8"
