@@ -5,6 +5,8 @@ extension DeviceActivityName {
     static let bedtime = Self("bedtime")     // daily (same bedtime every night)
     static let windDown = Self("windDown")
     static let pause = Self("pause")
+    /// Only for a pause shorter than Apple's 15-minute minimum: its end warning fires when the pause really ends.
+    static let pauseEnd = Self("pauseEnd")
     static let dayPass = Self("dayPass")
     /// The next few routine gates, one schedule each. The Monitor rolls them forward as each ends.
     static func gate(_ i: Int) -> Self { Self("gate.\(i)") }
@@ -20,7 +22,7 @@ extension DeviceActivityName {
 
 /// System-run schedules. The Monitor extension reacts when each one starts or ends,
 /// even when the app is closed. Apple requires each interval to be at least 15 minutes,
-/// and allows 20 schedules per app: bedtime uses up to 14, pause and Day Pass 1 each, and routine gates 3.
+/// and allows 20 schedules per app: bedtime uses up to 14, pause 2, Day Pass 1, and routine gates 3.
 enum Schedules {
     static let center = DeviceActivityCenter()
     static let windDownMinutes = 15
@@ -57,7 +59,7 @@ enum Schedules {
     /// With no `until` (until resumed) the schedule only marks the start. Apple's minimum is 15 minutes.
     /// A countdown also warns the kid 1 minute before the lock.
     static func startPause(from: Date?, until: Date?, now: Date = .now) throws {
-        center.stopMonitoring([.pause])
+        center.stopMonitoring([.pause, .pauseEnd])
         let cal = Calendar.current
         let start = max(from ?? now, now)
         let end = max(until ?? start, start.addingTimeInterval(15 * 60))
@@ -67,9 +69,26 @@ enum Schedules {
             intervalEnd: cal.dateComponents(parts, from: end),
             repeats: false,
             warningTime: start.timeIntervalSince(now) > 90 ? DateComponents(minute: 1) : nil))
+        // A pause shorter than 15 minutes: the schedule above ends late, so the screens would stay
+        // locked until the app was opened. A second schedule over the same padded interval warns the
+        // Monitor (intervalWillEndWarning) at the real end, and the Monitor unlocks then.
+        if let until, until > start, let early = warning(before: end, at: until) {
+            try? center.startMonitoring(.pauseEnd, during: DeviceActivitySchedule(
+                intervalStart: cal.dateComponents(parts, from: start),
+                intervalEnd: cal.dateComponents(parts, from: end),
+                repeats: false,
+                warningTime: early))
+        }
     }
 
-    static func stopPause() { center.stopMonitoring([.pause]) }
+    static func stopPause() { center.stopMonitoring([.pause, .pauseEnd]) }
+
+    /// How long before the padded `end` the real end `at` falls, as a warning time (nil = not padded).
+    private static func warning(before end: Date, at: Date) -> DateComponents? {
+        let early = Int(end.timeIntervalSince(at).rounded())
+        guard early > 0 else { return nil }
+        return DateComponents(minute: early / 60, second: early % 60)
+    }
 
     /// Ends a Day Pass at midnight, so a skipped bedtime locks again even if the app stays closed.
     static func startDayPass() throws {
@@ -95,10 +114,12 @@ enum Schedules {
         for (i, w) in upcoming.enumerated() {
             let start = max(w.start, now)
             let end = max(w.end, start.addingTimeInterval(15 * 60))   // Apple's minimum
+            // When the interval is padded, warn the Monitor at the gate's real end so it unlocks on time.
             try? center.startMonitoring(.gate(i), during: DeviceActivitySchedule(
                 intervalStart: cal.dateComponents(parts, from: start),
                 intervalEnd: cal.dateComponents(parts, from: end),
-                repeats: false))
+                repeats: false,
+                warningTime: warning(before: end, at: w.end)))
         }
     }
 
