@@ -149,60 +149,26 @@ final class AppModel: ObservableObject {
     }
 
     private func apply(_ k: KidStateResponse, to s: inout FamilyState) {
-        if s.date != k.date {
-            s.date = k.date
-            s.doneIds = []
-            s.photoKeys = [:]
-        }
-        s.approved = k.approved
-
-        // Pause, or a Lock In countdown.
-        let oldPause = (s.pauseFrom, s.pausedUntil, s.pausedIndefinitely)
-        s.pausedIndefinitely = k.pause.indefinite
-        s.pausedUntil = k.pause.untilDate
-        s.pauseFrom = k.pause.fromDate
-        if oldPause != (s.pauseFrom, s.pausedUntil, s.pausedIndefinitely) {
-            if s.pausedIndefinitely || s.pausedUntil != nil {
-                try? Schedules.startPause(from: s.pauseFrom, until: s.pausedUntil)
-            } else {
-                Schedules.stopPause()
-            }
-        }
-
-        // Day Pass.
-        let passDate = k.dayPass?.active == true ? k.date : nil
-        let skip = k.dayPass?.skipBedtime == true
-        if passDate != s.dayPassDate || skip != (s.dayPassSkipsBedtime ?? false) {
-            s.dayPassDate = passDate
-            s.dayPassSkipsBedtime = skip
-            if passDate != nil { try? Schedules.startDayPass() } else { Schedules.stopDayPass() }
-        }
-
-        // Bedtime: school nights, plus weekends if they differ.
-        let a = k.kid.bedtimeStart.flatMap(FamilyState.components) ?? s.bedtimeStart
-        let b = k.kid.bedtimeEnd.flatMap(FamilyState.components) ?? s.bedtimeEnd
-        let wa = k.kid.weekendBedtimeStart.flatMap(FamilyState.components)
-        let wb = k.kid.weekendBedtimeEnd.flatMap(FamilyState.components)
-        if a != s.bedtimeStart || b != s.bedtimeEnd || wa != s.weekendBedtimeStart || wb != s.weekendBedtimeEnd {
-            s.bedtimeStart = a
-            s.bedtimeEnd = b
-            s.weekendBedtimeStart = wa
-            s.weekendBedtimeEnd = wb
-            if authStatus == .approved { try? Schedules.startBedtime(s) }
-            // Restarting the schedules never calls the Monitor's intervalDidEnd, so a bedtime
-            // moved later would leave the screens locked until morning. Match the new window now.
-            s.inBedtime = s.isBedtime()
-        }
-        if let r = k.kid.reminders, r != s.reminders { s.reminders = r }
-
-        // Scheduled routines: the gates still to clear, today and the coming week.
+        // Approval, pause, Day Pass, bedtime, and routine gates: the same code the push handlers
+        // and the NotificationService extension use (Shared/LockSync.swift).
         let on = k.routine?.on == true
-        let windows = on ? (k.routine?.windows ?? []) : []
-        if s.routinesOn != on || (s.gateWindows ?? []) != windows {
-            s.routinesOn = on
-            s.gateWindows = windows
-            if authStatus == .approved { Schedules.startGates(s) }
-        }
+        let lock = ServerLock(
+            date: k.date,
+            approved: k.approved,
+            pauseIndefinite: k.pause.indefinite,
+            pauseUntil: k.pause.untilDate,
+            pauseFrom: k.pause.fromDate,
+            dayPassActive: k.dayPass?.active == true,
+            dayPassSkipsBedtime: k.dayPass?.skipBedtime == true,
+            bedtime: ServerLock.Bedtime(
+                start: k.kid.bedtimeStart.flatMap(FamilyState.components),
+                end: k.kid.bedtimeEnd.flatMap(FamilyState.components),
+                weekendStart: k.kid.weekendBedtimeStart.flatMap(FamilyState.components),
+                weekendEnd: k.kid.weekendBedtimeEnd.flatMap(FamilyState.components)),
+            reminders: k.kid.reminders,
+            routine: ServerLock.Routine(on: on, windows: on ? (k.routine?.windows ?? []) : []))
+        LockSync.merge(lock, into: &s, authorized: authStatus == .approved)
+        LockSync.noteServerTime(k.serverTime.flatMap(ISO.parse))
         if let apps = k.apps { applyApps(apps) }
         // A sent-back request clears the photos that need retaking.
         if let sub = k.submission, sub.status == "sent_back" {

@@ -47,9 +47,12 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         print("Push registration failed: \(error)")
     }
 
-    /// Silent part of a push: refresh so the kid's locks change even if the app is in the background.
+    /// Silent part of a push (content-available): the kid's locks change with the app in the background.
+    /// The payload carries the lock state, so the shields are set right away, before (and even
+    /// without) the network refresh, which then brings the rest (chores and the parent's app lists).
     func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any],
                      fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
+        LockSync.applyPush(userInfo)
         Task { @MainActor in
             await AppModel.shared.refresh()
             completionHandler(.newData)
@@ -58,6 +61,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async
         -> UNNotificationPresentationOptions {
+        LockSync.applyPush(notification.request.content.userInfo)
         await AppModel.shared.refresh()
         return [.banner, .sound, .list]
     }

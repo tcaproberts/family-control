@@ -47,6 +47,15 @@ class Monitor: DeviceActivityMonitor {
         Shields.apply(state, now: activity.isGate ? .now.addingTimeInterval(30) : .now)
     }
 
+    /// A short pause or a short routine gate really ends here: its schedule was padded to Apple's
+    /// 15-minute minimum (see Schedules), so unlock now rather than when the padded interval ends.
+    override func intervalWillEndWarning(for activity: DeviceActivityName) {
+        super.intervalWillEndWarning(for: activity)
+        guard activity == .pauseEnd || activity.isGate else { return }
+        // Look a little ahead: the system can call this a moment early.
+        Shields.apply(StateStore.load(), now: .now.addingTimeInterval(30))
+    }
+
     /// 1 minute before a Lock In countdown ends.
     override func intervalWillStartWarning(for activity: DeviceActivityName) {
         super.intervalWillStartWarning(for: activity)

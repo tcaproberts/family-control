@@ -1,6 +1,6 @@
 // Family Control server: one family's kids, chores, approvals, photos, and pause state.
 // Parents approve from their own phones; kid devices read their state and lock or unlock.
-import { sendPush, type PushTarget } from "./apns";
+import { sendPush, alertPayload, APNS_MAX_BYTES, type PushMessage, type PushTarget } from "./apns";
 import { reviewPhoto, type PhotoVerdict } from "./gemini";
 import * as R from "./routines";
 import { pcView } from "./pc";
@@ -287,10 +287,56 @@ async function notifyParents(env: Env, title: string, bodyText: string, data: Js
   await sendPush(env, targets, { title, body: bodyText, data, category });
 }
 
-/** Tell a kid's devices to refresh (silent) and show a message. */
+/**
+ * The kid's lock state, small enough to ride in a push (`fc`). The iOS app and its Notification
+ * Service Extension apply it without a network call (ios/Shared/LockSync.swift, PushLock), so locks
+ * and unlocks take effect even if the app is closed. Times are Unix seconds; `ts` (ms) lets the
+ * device drop a push that is older than the state it already has. The parent's app lists are too
+ * large for a push; those still arrive when the app refreshes.
+ */
+async function lockSnapshot(env: Env, kidId: string, maxWindows = 21): Promise<Json | null> {
+  const v = await kidView(env, kidId);
+  if (!v) return null;
+  const secs = (iso: string | null) => (iso ? Date.parse(iso) / 1000 : null);
+  const plan = v.routine.on ? v.routine.plan : [];
+  const routine: Json = {
+    on: v.routine.on,
+    windows: plan.slice(0, maxWindows).map((p) => ({ k: p.key, s: secs(p.start), e: secs(p.end) })),
+  };
+  if (plan.length > maxWindows) routine.partial = true; // the device keeps the later windows it knows
+  return {
+    v: 1, ts: Date.now(), date: v.date, approved: v.approved,
+    pause: { indefinite: v.pause.indefinite, until: secs(v.pause.until), from: secs(v.pause.from) },
+    dayPass: v.dayPass,
+    bed: { start: v.kid.bedtimeStart, end: v.kid.bedtimeEnd, wstart: v.kid.weekendBedtimeStart, wend: v.kid.weekendBedtimeEnd },
+    reminders: v.kid.reminders,
+    routine,
+  };
+}
+
+/**
+ * Tell a kid's devices about a change: an alert (mutable-content, so the Notification Service
+ * Extension applies the lock state) plus a silent background push (content-available, so the app
+ * applies it and refreshes). Both carry the lock state when it fits in Apple's 4 KB.
+ */
 async function notifyKid(env: Env, kidId: string, title: string, bodyText: string) {
   const targets = await pushTargets(env, "role = 'kid' AND kid_id = ?", kidId);
-  await sendPush(env, targets, { title, body: bodyText, data: { refresh: true }, contentAvailable: true });
+  if (!targets.length) return;
+  const base: PushMessage = { title, body: bodyText, data: { refresh: true }, contentAvailable: true };
+  let msg = base;
+  try {
+    // Fewer gate windows if the week doesn't fit; then no reminders; then a plain "refresh" push.
+    for (const [windows, reminders] of [[21, true], [6, true], [6, false]] as const) {
+      const fc = await lockSnapshot(env, kidId, windows);
+      if (!fc) break;
+      if (!reminders) delete fc.reminders;
+      const withState: PushMessage = { ...base, data: { refresh: true, fc }, mutableContent: true };
+      if (new TextEncoder().encode(alertPayload(withState)).length <= APNS_MAX_BYTES) { msg = withState; break; }
+    }
+  } catch (e) {
+    console.warn("lock snapshot failed; sending a refresh-only push", e);
+  }
+  await sendPush(env, targets, msg);
 }
 
 /* ---------- decisions ---------- */

@@ -28,6 +28,9 @@ jobs:
       APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
       # Pushes to main go to TestFlight; manual runs choose.
       TARGET: ${{ github.event_name == 'push' && 'testflight' || inputs.target || 'device' }}
+      # Repository variable. Set to 1 to ship without the NotificationService extension, for example
+      # while Apple has not yet granted Family Controls (Distribution) to its bundle ID.
+      SKIP_NOTIFICATION_SERVICE: ${{ vars.SKIP_NOTIFICATION_SERVICE }}
     defaults:
       run:
         working-directory: ios
@@ -85,6 +88,12 @@ jobs:
           codesign --force --sign - --entitlements Monitor/Monitor.entitlements "$app/PlugIns/Monitor.appex"
           codesign --force --sign - --entitlements ShieldConfig/ShieldConfig.entitlements "$app/PlugIns/ShieldConfig.appex"
           codesign --force --sign - --entitlements ShieldAction/ShieldAction.entitlements "$app/PlugIns/ShieldAction.appex"
+          if [ "$SKIP_NOTIFICATION_SERVICE" = 1 ]; then
+            echo "::warning::SKIP_NOTIFICATION_SERVICE=1: this build ships without the NotificationService extension."
+            rm -rf "$app/PlugIns/NotificationService.appex"
+          else
+            codesign --force --sign - --entitlements NotificationService/NotificationService.entitlements "$app/PlugIns/NotificationService.appex"
+          fi
           ents=FamilyControl/FamilyControl.entitlements
           if [ "$TARGET" = testflight ]; then
             cp "$ents" "$RUNNER_TEMP/app.entitlements"; ents="$RUNNER_TEMP/app.entitlements"
