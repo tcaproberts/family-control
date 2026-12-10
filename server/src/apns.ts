@@ -1,7 +1,7 @@
 // Apple Push Notifications from a Worker: ES256 JWT (token-based auth) over HTTP/2 fetch.
 import type { Env } from "./index";
 
-export interface PushTarget { token: string; sandbox: boolean }
+export interface PushTarget { token: string; sandbox: boolean; id?: string } // id = the device row, for the health check
 export interface PushMessage {
   title: string;
   body: string;
@@ -44,7 +44,11 @@ async function providerToken(env: Env): Promise<string | null> {
   return jwt;
 }
 
-export async function sendPush(env: Env, targets: PushTarget[], msg: PushMessage): Promise<void> {
+/** Apple's answer for one device: ok, or the status and reason (e.g. "410 Unregistered"). */
+export interface PushResult { target: PushTarget; ok: boolean; error?: string }
+
+export async function sendPush(env: Env, targets: PushTarget[], msg: PushMessage,
+  onResults?: (results: PushResult[]) => Promise<void>): Promise<void> {
   if (!targets.length) return;
   const jwt = await providerToken(env);
   if (!jwt) return; // push not set up yet; apps refresh when opened
@@ -55,6 +59,7 @@ export async function sendPush(env: Env, targets: PushTarget[], msg: PushMessage
     { payload: alertPayload(msg), type: "alert", priority: "10" },
   ];
   if (msg.contentAvailable) sends.push({ payload: silentPayload, type: "background", priority: "5" });
+  const results: PushResult[] = [];
   await Promise.all(targets.flatMap((t) => sends.map(async (s) => {
     const host = t.sandbox ? "api.sandbox.push.apple.com" : "api.push.apple.com";
     try {
@@ -68,9 +73,20 @@ export async function sendPush(env: Env, targets: PushTarget[], msg: PushMessage
         },
         body: s.payload,
       });
-      if (!res.ok) console.warn("APNs", s.type, res.status, await res.text());
+      if (res.ok) {
+        if (s.type === "alert") results.push({ target: t, ok: true });
+      } else {
+        const text = await res.text();
+        console.warn("APNs", s.type, res.status, text);
+        let reason = "";
+        try { reason = String((JSON.parse(text) as { reason?: string }).reason ?? ""); } catch { /* not JSON */ }
+        results.push({ target: t, ok: false, error: `${res.status}${reason ? ` ${reason}` : ""}` });
+      }
     } catch (e) {
-      console.warn("APNs send failed", e);
+      console.warn("APNs send failed", e); // a network blip, not a verdict on the device
     }
   })));
+  if (onResults) {
+    try { await onResults(results); } catch (e) { console.warn("recording push results failed", e); }
+  }
 }

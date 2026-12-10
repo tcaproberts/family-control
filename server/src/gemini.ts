@@ -1,7 +1,7 @@
 // AI photo review with the Gemini API (REST). One photo, one chore → done / not_done / unsure.
 import type { Env } from "./index";
 
-export interface PhotoVerdict { verdict: "done" | "not_done" | "unsure"; reason: string }
+export interface PhotoVerdict { verdict: "done" | "not_done" | "unsure"; reason: string; error?: string } // error: the AI call failed (health check)
 
 const PROMPT = (chore: string) => `You check chore photos for a family app. A child took this photo with the app's camera to prove a chore is finished.
 
@@ -46,7 +46,7 @@ export async function reviewPhoto(env: Env, chore: string, jpeg: Uint8Array): Pr
     });
     if (!res.ok) {
       console.warn("Gemini", res.status, (await res.text()).slice(0, 500));
-      return { verdict: "unsure", reason: "The AI check didn't work this time." };
+      return { verdict: "unsure", reason: "The AI check didn't work this time.", error: `Gemini answered ${res.status}` };
     }
     const data = (await res.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
     const text = data.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
@@ -55,6 +55,6 @@ export async function reviewPhoto(env: Env, chore: string, jpeg: Uint8Array): Pr
     return { verdict, reason: String(parsed.reason ?? "").slice(0, 200) || "No reason given." };
   } catch (e) {
     console.warn("Gemini review failed", e);
-    return { verdict: "unsure", reason: "The AI check didn't work this time." };
+    return { verdict: "unsure", reason: "The AI check didn't work this time.", error: "no usable answer from Gemini" };
   }
 }

@@ -45,6 +45,32 @@ Push needs these Worker secrets (`cd server && npx wrangler secret put NAME`; ne
 `APNS_TOPIC` in `server/wrangler.jsonc` is the app's bundle ID. Without the secrets the server
 sends no pushes, and devices change only when the app is opened.
 
+## Health check
+
+Silent unless something is red. Every 15 minutes the server (`server/src/health.ts`) checks:
+
+- Check-ins: a kid's iPhone or iPad quiet for 2 days, a PC for 3 days.
+- Screen Time permission on each kid iPhone and iPad.
+- The never-lock list (Loop, Dexcom): empty on a device of a kid whose "Warn if a device's
+  never-lock list is empty" switch is on (kid page, Apps that lock).
+- The PC agent: an old agent that doesn't report, test mode, the kid's Windows account being an
+  administrator (the lock can't hold), or the account missing.
+- The AI grader: no Gemini key, the last call failing, or requests waiting far too long.
+- Pushes: the server's Apple key missing or refused, and any phone without a working push token.
+- TestFlight build expiry: CI stamps `FCBuildDate` into the app, and each device reports its build.
+  Red from 14 days before the 90 days run out.
+
+A new red item gets one push to the parent phones after it shows on two checks in a row. Between
+21:30 and 06:30 only never-lock items push; the rest wait for morning. Parents also see red items at
+the top of the app. The laptop's morning brief reads the same list:
+
+    curl -s https://family.sugarwatch.net/api/health/status -H "authorization: Bearer $HEALTH_TOKEN"
+
+It answers `{ red: [{ key, title, detail, ... }], line }`, where `line` is one sentence for the brief
+("Family Control: all green." when nothing is red). `HEALTH_TOKEN` is a Worker secret that can only
+read this. PCs installed before the health check update with option 6 in the installer
+(`irm https://family.sugarwatch.net/pc | iex`), which keeps the pairing.
+
 ## Build
 
 GitHub Actions builds on macOS. Without Apple credentials it only checks that everything compiles.

@@ -10,6 +10,18 @@ struct ParentHomeView: View {
     var body: some View {
         NavigationStack {
             List {
+                if let red = model.family?.health?.red, !red.isEmpty {
+                    Section("Needs a look") {
+                        ForEach(red) { item in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Label(item.title, systemImage: item.safety == true ? "cross.case.fill" : "exclamationmark.triangle.fill")
+                                    .foregroundStyle(.red)
+                                Text(item.detail).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+
                 Section {
                     PauseBar()
                         .listRowInsets(EdgeInsets())
@@ -577,6 +589,10 @@ struct KidAppsSection: View {
             let always = apps?.onDevice?["always"] ?? AppCounts()
             LabeledContent("Always allowed on \(name)'s device", value: always.apps == 1 ? "1 app" : "\(always.apps) apps")
                 .foregroundStyle(.secondary)
+            Toggle("Warn if a device's never-lock list is empty", isOn: Binding(
+                get: { view.kid.neverLockCheck == true },
+                set: { on in Task { await model.setNeverLockCheck(kidId: view.id, on: on) } }
+            ))
             if mode == .allowOnlyChosen && (Shields.decode(apps?.list(.allowOnlyChosen))?.applicationTokens.isEmpty ?? true)
                 && (apps?.onDevice(.allowOnlyChosen)?.apps ?? 0) == 0 && always.apps == 0 {
                 Label("Nothing is on the allow list, so \(name)'s device won't lock any apps. Pick the apps to keep open.",

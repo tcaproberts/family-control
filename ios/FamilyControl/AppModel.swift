@@ -1,6 +1,7 @@
 import CryptoKit
 import FamilyControls
 import Foundation
+import StoreKit
 import UIKit
 import UserNotifications
 
@@ -44,6 +45,7 @@ final class AppModel: ObservableObject {
             if role == .kid {
                 Shields.apply(state)
                 reportDeviceApps()
+                Task { await reportHealth() }
             }
         }
     }
@@ -143,6 +145,7 @@ final class AppModel: ObservableObject {
             // background wake may have left the shields out of step with the saved state, and
             // the parent's app lists may have changed.
             if authStatus == .approved { Shields.apply(s) }
+            await reportHealth()
         case nil:
             break
         }
@@ -222,6 +225,55 @@ final class AppModel: ObservableObject {
         // Keep the parent's view of the always-allowed list current (a remote clear resets the counts).
         if (apps.onDevice?["always"] ?? AppCounts()) != Self.counts(Shields.loadAlways()) {
             reportDeviceApps()
+        }
+    }
+
+    // MARK: Health check (kid device)
+
+    /// What the server's health check can't see for itself: Screen Time permission, how many apps
+    /// are on the never-lock list, and which build this is (TestFlight builds stop opening 90 days
+    /// after upload). Sent when something changes, and otherwise every few hours.
+    func reportHealth() async {
+        guard role == .kid else { return }
+        let info = Bundle.main.infoDictionary ?? [:]
+        let screenTime: String
+        switch AuthorizationCenter.shared.authorizationStatus {
+        case .approved: screenTime = "approved"
+        case .denied: screenTime = "denied"
+        case .notDetermined: screenTime = "notDetermined"
+        @unknown default: screenTime = "unknown"
+        }
+        let a = Self.counts(Shields.loadAlways())
+        var body: [String: Any] = [
+            "platform": "ios",
+            "model": UIDevice.current.model,
+            "appVersion": info["CFBundleShortVersionString"] as? String ?? "",
+            "build": info["CFBundleVersion"] as? String ?? "",
+            "testFlight": await Self.isTestFlight(),
+            "screenTime": screenTime,
+            "always": ["apps": a.apps, "categories": a.categories, "sites": a.sites],
+        ]
+        if let date = info["FCBuildDate"] as? String, !date.isEmpty { body["buildDate"] = date }
+
+        let d = AppGroup.defaults
+        let fingerprint = (try? JSONSerialization.data(withJSONObject: body, options: .sortedKeys))
+            .map { String(decoding: $0, as: UTF8.self) } ?? ""
+        let sentAt = d.object(forKey: "healthSentAt") as? Date ?? .distantPast
+        guard fingerprint != d.string(forKey: "healthSent") || Date().timeIntervalSince(sentAt) > 6 * 3600 else { return }
+        do {
+            let _: OK = try await API.shared.send("POST", "/api/kid/health", body)
+            d.set(fingerprint, forKey: "healthSent")
+            d.set(Date(), forKey: "healthSentAt")
+        } catch {
+            // The next refresh tries again. Not shown to the kid.
+        }
+    }
+
+    /// TestFlight installs run in the App Store's sandbox environment.
+    private static func isTestFlight() async -> Bool {
+        guard let result = try? await AppTransaction.shared else { return false }
+        switch result {
+        case .verified(let t), .unverified(let t, _): return t.environment == .sandbox
         }
     }
 
@@ -405,6 +457,12 @@ final class AppModel: ObservableObject {
     /// dayType nil = automatic (calendar, weekend, or school day).
     func setDayType(_ dayType: String?) async {
         await parentCall("PUT", "/api/day-type", ["dayType": dayType ?? NSNull()])
+    }
+
+    /// Health check: warn the parents when one of this kid's iPhones or iPads has nothing on its
+    /// never-lock list (for medical apps like Loop and Dexcom).
+    func setNeverLockCheck(kidId: String, on: Bool) async {
+        await parentCall("PATCH", "/api/kids/\(kidId)", ["neverLockCheck": on])
     }
 
     func setPenalties(kidId: String, late: Int?, missed: Int?) async {
