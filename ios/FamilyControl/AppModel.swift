@@ -37,6 +37,16 @@ final class AppModel: ObservableObject {
             }
         }
     }
+    /// Health and safety apps that never lock on this kid device (picked here, behind the parent PIN).
+    @Published var alwaysAllowed: FamilyActivitySelection = Shields.loadAlways() {
+        didSet {
+            Shields.saveAlways(alwaysAllowed)
+            if role == .kid {
+                Shields.apply(state)
+                reportDeviceApps()
+            }
+        }
+    }
     /// Block the chosen apps, or allow only the chosen apps. Each mode keeps its own list.
     /// The server holds the mode for each kid, so a parent phone can change it too.
     @Published var lockMode: LockMode = Shields.mode {
@@ -243,6 +253,10 @@ final class AppModel: ObservableObject {
             applyingServer = false
             if apps.onDevice == nil && !Self.counts(selection).isEmpty { reportDeviceApps() }
         }
+        // Keep the parent's view of the always-allowed list current (a remote clear resets the counts).
+        if (apps.onDevice?["always"] ?? AppCounts()) != Self.counts(Shields.loadAlways()) {
+            reportDeviceApps()
+        }
     }
 
     static func counts(_ s: FamilyActivitySelection) -> AppCounts {
@@ -257,6 +271,8 @@ final class AppModel: ObservableObject {
             let c = Self.counts(Shields.loadSelection(m))
             counts[m == .blockChosen ? "block" : "allow"] = ["apps": c.apps, "categories": c.categories, "sites": c.sites]
         }
+        let a = Self.counts(Shields.loadAlways())
+        counts["always"] = ["apps": a.apps, "categories": a.categories, "sites": a.sites]
         var body: [String: Any] = ["counts": counts]
         if let mode { body["mode"] = mode.rawValue }
         Task {

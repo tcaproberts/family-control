@@ -197,6 +197,7 @@ struct KidDeviceSettings: View {
     @EnvironmentObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @State private var showPicker = false
+    @State private var showAlwaysPicker = false
     @State private var confirmUnpair = false
 
     var body: some View {
@@ -233,6 +234,21 @@ struct KidDeviceSettings: View {
                 Section {
                     ActionButton(title: model.lockMode == .blockChosen ? "Choose apps to block" : "Choose apps to allow",
                                  systemImage: "apps.iphone") { showPicker = true }
+                    if model.lockMode == .allowOnlyChosen && Shields.allowListEmpty(.allowOnlyChosen) {
+                        Label("Nothing is picked, so this device won't lock any apps. Pick the apps to keep open.",
+                              systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.red)
+                    }
+                }
+                Section {
+                    let a = model.alwaysAllowed
+                    LabeledContent("Always allowed", value: "\(a.applicationTokens.count) apps, \(a.webDomainTokens.count) websites")
+                    ActionButton(title: "Choose apps that never lock", systemImage: "cross.case") { showAlwaysPicker = true }
+                        .familyActivityPicker(headerText: "Never lock these apps", isPresented: $showAlwaysPicker, selection: $model.alwaysAllowed)
+                } header: {
+                    Text("Health and safety")
+                } footer: {
+                    Text("These apps stay open during every lock (chores, pauses, bedtime) in both modes, and nothing a parent changes remotely removes them. Pick medical apps such as Dexcom or another CGM app. If an app isn't in Apple's list (apps you build yourself, like Loop, aren't), Apple doesn't show it here; lock the device once and open that app to check it still works.")
                 }
                 Section {
                     Button("Unpair this device", role: .destructive) { confirmUnpair = true }

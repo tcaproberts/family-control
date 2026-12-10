@@ -201,7 +201,7 @@ function selectionIn(x: unknown): string | null | undefined | Error {
 function countsIn(x: unknown): Json | null {
   if (!isObj(x)) return null;
   const out: Json = {};
-  for (const mode of ["block", "allow"]) {
+  for (const mode of ["block", "allow", "always"]) {
     const c = x[mode];
     if (!isObj(c)) continue;
     const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.min(10_000, Math.floor(v))) : 0);
