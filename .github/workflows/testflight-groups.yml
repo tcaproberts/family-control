@@ -1,0 +1,39 @@
+name: TestFlight groups
+
+# Manually send an existing TestFlight build to beta groups. External groups (Kids)
+# are submitted for Apple's beta review automatically.
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: "Build number (as shown in TestFlight)"
+        required: true
+      groups:
+        description: "Comma-separated group names, e.g. Kids or Family,Kids"
+        required: true
+        default: Kids
+      what_to_test:
+        description: "What to Test note (blank = keep the current one)"
+        required: false
+
+jobs:
+  groups:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install --quiet "pyjwt[crypto]"
+      - name: Add build to groups
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          WHAT_TO_TEST: ${{ inputs.what_to_test }}
+        run: |
+          printf '%s\n' "$ASC_KEY_P8" > "$RUNNER_TEMP/AuthKey.p8"
+          args=(--build "${{ inputs.build }}" --groups "${{ inputs.groups }}")
+          if [ -n "$WHAT_TO_TEST" ]; then
+            printf '%s' "$WHAT_TO_TEST" > "$RUNNER_TEMP/wtt.txt"; args+=(--what-to-test-file "$RUNNER_TEMP/wtt.txt")
+          fi
+          ASC_KEY_PATH="$RUNNER_TEMP/AuthKey.p8" python3 ios/scripts/testflight_groups.py "${args[@]}"
+          rm -f "$RUNNER_TEMP/AuthKey.p8"
