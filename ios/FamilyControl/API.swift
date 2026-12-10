@@ -330,6 +330,7 @@ struct KidStateResponse: Codable {
     var apps: AppsDTO?
     var routine: RoutineViewDTO?
     let settings: Settings
+    var serverTime: String?    // newer than any push built before it (LockSync.noteServerTime)
 }
 
 struct FamilyResponse: Codable {

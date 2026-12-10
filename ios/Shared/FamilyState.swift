@@ -1,6 +1,6 @@
 import Foundation
 
-/// Shared by the app and its 3 extensions through the App Group container.
+/// Shared by the app and its extensions through the App Group container.
 enum AppGroup {
     static let id = "group.net.sugarwatch.familycontrol"
     static var defaults: UserDefaults { UserDefaults(suiteName: id) ?? .standard }
