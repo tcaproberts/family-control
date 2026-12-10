@@ -19,6 +19,7 @@ enum Shields {
     private static let remoteBlockKey = "parentBlockedSelection"
     private static let remoteAllowKey = "parentAllowedSelection"
     private static let modeKey = "lockMode"
+    private static let alwaysKey = "alwaysAllowedSelection"
 
     static var mode: LockMode {
         get { AppGroup.defaults.string(forKey: modeKey).flatMap(LockMode.init) ?? .blockChosen }
@@ -82,6 +83,22 @@ enum Shields {
         write(selection, mode == .blockChosen ? remoteBlockKey : remoteAllowKey)
     }
 
+    // MARK: Always allowed (health and safety apps, such as a CGM app)
+
+    /// Picked only on the kid's device, behind the parent PIN. Never locked in either mode, and
+    /// nothing remote (parent phone, server, "Clear apps") changes it.
+    static func loadAlways() -> FamilyActivitySelection { withCategories(read(alwaysKey)) }
+    static func saveAlways(_ selection: FamilyActivitySelection) { write(selection, alwaysKey) }
+
+    /// "Allow only chosen" with nothing picked would lock every app on the device, medical apps
+    /// included. In that case the device doesn't lock apps at all, and parents see a warning.
+    static func allowListEmpty(_ mode: LockMode = mode) -> Bool {
+        mode == .allowOnlyChosen
+            && loadSelection(.allowOnlyChosen).applicationTokens.isEmpty
+            && loadParentSelection(.allowOnlyChosen).applicationTokens.isEmpty
+            && loadAlways().applicationTokens.isEmpty
+    }
+
     // MARK: Apply
 
     /// Only a paired kid device is ever shielded. A parent phone may have Screen Time permission
@@ -94,22 +111,32 @@ enum Shields {
             store.clearAllSettings()
             return
         }
-        let own = loadSelection(), parent = loadParentSelection()
-        let apps = own.applicationTokens.union(parent.applicationTokens)
-        let categories = own.categoryTokens.union(parent.categoryTokens)
-        let sites = own.webDomainTokens.union(parent.webDomainTokens)
+        let own = loadSelection(), parent = loadParentSelection(), always = loadAlways()
+        let keepApps = always.applicationTokens, keepSites = always.webDomainTokens
+        let apps = own.applicationTokens.union(parent.applicationTokens).subtracting(keepApps)
+        let categories = own.categoryTokens.union(parent.categoryTokens).subtracting(always.categoryTokens)
+        let sites = own.webDomainTokens.union(parent.webDomainTokens).subtracting(keepSites)
         switch mode {
         case .blockChosen:
+            // A ticked category never covers an always-allowed app.
             store.shield.applications = apps.isEmpty ? nil : apps
-            store.shield.applicationCategories = categories.isEmpty ? nil : .specific(categories)
+            store.shield.applicationCategories = categories.isEmpty ? nil : .specific(categories, except: keepApps)
             store.shield.webDomains = sites.isEmpty ? nil : sites
-            store.shield.webDomainCategories = categories.isEmpty ? nil : .specific(categories)
+            store.shield.webDomainCategories = categories.isEmpty ? nil : .specific(categories, except: keepSites)
         case .allowOnlyChosen:
-            // Everything is shielded except the chosen apps and websites. Phone and Settings are never blocked by iOS.
+            // Everything is shielded except the chosen and always-allowed apps and websites.
+            // Phone and Settings are never blocked by iOS.
             store.shield.applications = nil
             store.shield.webDomains = nil
-            store.shield.applicationCategories = .all(except: apps)
-            store.shield.webDomainCategories = .all(except: sites)
+            let allowApps = apps.union(keepApps), allowSites = sites.union(keepSites)
+            if allowApps.isEmpty {
+                // Nothing picked: locking "everything except nothing" would block medical apps too.
+                store.shield.applicationCategories = nil
+                store.shield.webDomainCategories = nil
+            } else {
+                store.shield.applicationCategories = .all(except: allowApps)
+                store.shield.webDomainCategories = .all(except: allowSites)
+            }
         }
     }
 }

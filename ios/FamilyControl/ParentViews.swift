@@ -572,6 +572,15 @@ struct KidAppsSection: View {
             if let by = apps?.updatedBy {
                 Text("Last changed by \(by)").font(.caption).foregroundStyle(.secondary)
             }
+            let always = apps?.onDevice?["always"] ?? AppCounts()
+            LabeledContent("Always allowed on \(name)'s device", value: always.apps == 1 ? "1 app" : "\(always.apps) apps")
+                .foregroundStyle(.secondary)
+            if mode == .allowOnlyChosen && (Shields.decode(apps?.list(.allowOnlyChosen))?.applicationTokens.isEmpty ?? true)
+                && (apps?.onDevice(.allowOnlyChosen)?.apps ?? 0) == 0 && always.apps == 0 {
+                Label("Nothing is on the allow list, so \(name)'s device won't lock any apps. Pick the apps to keep open.",
+                      systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.red)
+            }
         } header: {
             Text("Apps that lock")
         } footer: {
@@ -591,7 +600,7 @@ struct KidAppsSection: View {
         .confirmationDialog("Clear the apps picked on \(name)'s device?", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("Clear", role: .destructive) { Task { await model.setApps(kidId: view.id, clearDevice: true) } }
         } message: {
-            Text("Only the apps you pick on this phone will count. In Allow only chosen mode, check that medical apps are on your list first.")
+            Text("Only the apps you pick on this phone will count. Apps on the device's Always allowed list stay open. In Allow only chosen mode, check that medical apps are on a list first.")
         }
     }
 }
