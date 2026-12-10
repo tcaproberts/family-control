@@ -100,13 +100,15 @@ def main():
         with open(a.what_to_test_file) as f:
             set_what_to_test(bid, f.read().strip())
 
-    code, res = call("GET", f"/apps/{APP_ID}/betaGroups?limit=50&fields[betaGroups]=name,isInternalGroup")
+    code, res = call("GET", f"/apps/{APP_ID}/betaGroups?limit=50&fields[betaGroups]=name,isInternalGroup,hasAccessToAllBuilds")
     groups = {g["attributes"]["name"]: g for g in res.get("data", [])}
     failed = False
     for name in [n.strip() for n in a.groups.split(",") if n.strip()]:
         g = groups.get(name)
         if not g:
             print(f"No beta group named {name!r} (have: {', '.join(groups)})"); failed = True; continue
+        if g["attributes"].get("hasAccessToAllBuilds"):
+            print(f"{name} gets every build automatically; nothing to add"); continue
         code, res = call("POST", f"/betaGroups/{g['id']}/relationships/builds",
                          {"data": [{"type": "builds", "id": bid}]})
         if code not in (200, 201, 204):
