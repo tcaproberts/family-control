@@ -16,6 +16,34 @@ Family Sharing. The app collects no data and shows no ads.
 - `ios/Shared`: state, shields, and schedules shared with the extensions through an App Group
 - `ios/Monitor`: DeviceActivity monitor (bedtime, wind-down warning, and end of a pause)
 - `ios/ShieldConfig` and `ios/ShieldAction`: the screen shown on a locked app, and its button
+- `ios/NotificationService`: applies the lock state carried in a push while the app is closed
+- `server`: the Cloudflare Worker parents and kid devices talk to; it sends the pushes
+
+## Locks without opening the app
+
+A kid's device locks and unlocks on its own, in four ways. All of them use `ios/Shared/LockSync.swift`
+and `ios/Shared/Shields.swift`.
+
+1. Schedules (`ios/Monitor`): bedtime, pauses, Day Pass, and routine gates start and end on time, offline.
+2. Silent push (`content-available`): the app wakes in the background, applies the lock state in
+   the payload, and then refreshes from the server.
+3. Alert push (`mutable-content`): the NotificationService extension applies the lock state in the
+   payload, even if the app was swiped away. Apple does not document setting Screen Time shields
+   from this kind of extension, so it must be checked on a real device.
+4. The OK button on a locked app re-reads the saved state and removes the lock if it is out of date.
+
+Every server change to a kid's locks sends both pushes with the state in the payload (`fc`,
+built by `lockSnapshot` in `server/src/index.ts`). The parent's app lists are too large for a push
+and still arrive when the app refreshes.
+
+Push needs these Worker secrets (`cd server && npx wrangler secret put NAME`; never committed):
+
+- `APNS_KEY_P8`: the contents of an Apple Push Notifications key (`AuthKey_XXXXXXXXXX.p8`)
+- `APNS_KEY_ID`: that key's 10-character ID
+- `APNS_TEAM_ID`: the Apple Developer team ID
+
+`APNS_TOPIC` in `server/wrangler.jsonc` is the app's bundle ID. Without the secrets the server
+sends no pushes, and devices change only when the app is opened.
 
 ## Build
 
