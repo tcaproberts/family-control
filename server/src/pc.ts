@@ -68,6 +68,10 @@ export function pcView(x: PcInput, now = Date.now()) {
         title: x.routine.gates.find((g) => g.slot === p.slot)?.title ?? "Chores",
       })).filter((g) => g.end > now)
     : [];
+  // A Lock In countdown that hasn't started yet: lock on time even if the PC goes offline.
+  const pending: Span[] = x.pause.from
+    ? [{ start: Date.parse(x.pause.from), end: x.pause.until ? Date.parse(x.pause.until) : Date.parse(x.pause.from) + 12 * 3600_000, reason: "paused" as Reason, title: "Screens pause" }]
+    : [];
   // A Day Pass clears today's gates.
   const gatesLeft = x.dayPass.active ? gates.filter((g) => g.start >= midnight) : gates;
 
@@ -109,7 +113,7 @@ export function pcView(x: PcInput, now = Date.now()) {
     message,
     upcoming: upcoming.slice(0, 5),
     // Offline fallback: windows the PC locks in by itself.
-    schedule: [...beds, ...gatesLeft]
+    schedule: [...beds, ...gatesLeft, ...pending]
       .sort((a, b) => a.start - b.start)
       .map((s) => ({ start: new Date(s.start).toISOString(), end: new Date(s.end).toISOString(), reason: s.reason })),
   };

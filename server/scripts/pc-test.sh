@@ -37,9 +37,10 @@ req POST /api/day-pass "$P" -d "{\"kidId\":\"$A\",\"skipBedtime\":false}" >/dev/
 expect "day pass keeps bedtime" "(True, 'bedtime'"
 req POST /api/day-pass "$P" -d "{\"kidId\":\"$A\",\"cancel\":true}" >/dev/null
 req PATCH /api/kids/$A "$P" -d "{\"bedtimeStart\":\"$(hm '+3 hours')\",\"bedtimeEnd\":\"$(hm '+5 hours')\"}" >/dev/null
-# Routine gate open now.
+# Routine gate open now (gates don't cross midnight, so just after midnight start at 00:00).
+GS=$(hm '-20 min'); [[ "$GS" > "$(hm now)" ]] && GS=00:00
 DT=$(req GET /api/family "$P" | j "d['routines']['dayType']")
-req PUT /api/kids/$A/routines "$P" -d "{\"routines\":[{\"slot\":\"after_school\",\"dayType\":\"$DT\",\"start\":\"$(hm '-20 min')\",\"deadline\":\"$(hm '+40 min')\"}]}" >/dev/null
+req PUT /api/kids/$A/routines "$P" -d "{\"routines\":[{\"slot\":\"after_school\",\"dayType\":\"$DT\",\"start\":\"$GS\",\"deadline\":\"$(hm '+40 min')\"}]}" >/dev/null
 req POST /api/kids/$A/chores "$P" -d '{"title":"Homework","slot":"after_school","approval":"parent"}' >/dev/null
 expect "routine gate" "(True, 'routine'"
 req GET /api/kid/state "$K" | j "len(d['pc']['schedule']), sorted(set(s['reason'] for s in d['pc']['schedule']))"

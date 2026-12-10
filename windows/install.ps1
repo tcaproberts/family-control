@@ -72,7 +72,11 @@ function Choose-Kid {
 }
 
 function Install-Files {
+    # Start from fresh folders so nothing a Standard user created beforehand survives (owner included).
+    Remove-Item -Recurse -Force $AppDir, $DataDir -ErrorAction SilentlyContinue
     New-Item -ItemType Directory -Force -Path $AppDir, $DataDir | Out-Null
+    $adm = New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-544'
+    foreach ($d in $AppDir, $DataDir) { $a = Get-Acl $d; $a.SetOwner($adm); Set-Acl -Path $d -AclObject $a }
     foreach ($f in 'agent.ps1', 'helper.ps1') {
         Invoke-WebRequest -Uri "$RawBase/$f" -OutFile (Join-Path $AppDir $f) -UseBasicParsing
     }
@@ -106,6 +110,8 @@ function Register-Tasks {
 function Do-Install {
     Assert-Admin
     $kid = Choose-Kid
+    Say 'Downloading the Chores agent...'
+    Install-Files
     Say ''
     Say 'In the Chores app on your phone: open the boy''s page, tap "Add a device for ...", and type the 8-character code here.' White
     $code = (Ask 'Pairing code').Trim()
@@ -114,7 +120,6 @@ function Do-Install {
     if ($r.role -ne 'kid') { Say 'That was a parent code. Use the code from the boy''s page.' Red; throw 'not a kid code' }
     Say "Paired with $($r.kid.name) as `"$name`"." Green
 
-    Install-Files
     $cfg = [ordered]@{ server = $Server; token = $r.token; user = $kid; mode = 'watch'; installedAt = (Get-Date).ToString('o') }
     $cfg | ConvertTo-Json | Set-Content -Path $Config -Encoding UTF8
     Lock-Down $Config $false
@@ -131,7 +136,8 @@ function Set-Mode($mode) {
     Assert-Admin
     $cfg = Get-Content $Config -Raw | ConvertFrom-Json
     $cfg.mode = $mode
-    $cfg | ConvertTo-Json | Set-Content -Path $Config -Encoding UTF8
+    $cfg | ConvertTo-Json | Set-Content -Path "$Config.tmp" -Encoding UTF8
+    Move-Item -Path "$Config.tmp" -Destination $Config -Force
     Lock-Down $Config $false
     Start-ScheduledTask -TaskName $AgentTask
     Say "Mode is now: $mode" Green
@@ -155,10 +161,23 @@ function Do-Uninstall {
     $cfg = $null; try { $cfg = Get-Content $Config -Raw | ConvertFrom-Json } catch { }
     foreach ($t in $AgentTask, $HelperTask) { Unregister-ScheduledTask -TaskName $t -Confirm:$false -ErrorAction SilentlyContinue }
     if ($cfg) {
-        $acct = Get-LocalUser -Name $cfg.user -ErrorAction SilentlyContinue
-        if ($acct -and -not $acct.Enabled) { Enable-LocalUser -Name $cfg.user; Say "Turned $($cfg.user)'s sign-in back on." Green }
         try { Invoke-RestMethod -Method Delete -Uri "$Server/api/device" -Headers @{ Authorization = "Bearer $($cfg.token)" } | Out-Null } catch { }
     }
+    # Turn sign-in back on for the boy, even if config.json is damaged.
+    $names = @()
+    if ($cfg) { $names += $cfg.user }
+    foreach ($f in 'status.json', 'memo.json') {
+        try { $j = Get-Content (Join-Path $DataDir $f) -Raw | ConvertFrom-Json; if ($j.user) { $names += $j.user } } catch { }
+    }
+    foreach ($n in ($names | Select-Object -Unique)) {
+        $acct = Get-LocalUser -Name $n -ErrorAction SilentlyContinue
+        if ($acct -and -not $acct.Enabled) { Enable-LocalUser -Name $n; Say "Turned $n's sign-in back on." Green }
+    }
+    $off = @(Get-LocalUser | Where-Object { -not $_.Enabled -and $_.SID.Value -notmatch '-50[0-4]$' })
+    foreach ($u in $off) {
+        if ((Ask "$($u.Name)'s account is turned off. Turn it back on? (y/n)") -eq 'y') { Enable-LocalUser -Name $u.Name; Say "Turned $($u.Name) back on." Green }
+    }
+    Say 'If a sign-in is ever still blocked: open PowerShell as admin and run  net user <name> /active:yes' White
     Remove-Item -Recurse -Force $AppDir, $DataDir -ErrorAction SilentlyContinue
     Say 'Removed.' Green
 }

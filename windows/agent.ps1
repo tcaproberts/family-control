@@ -44,13 +44,14 @@ function Get-State($cfg) {
         $r = Invoke-WebRequest -Uri ($cfg.server.TrimEnd('/') + '/api/kid/state') -UseBasicParsing -TimeoutSec 20 `
             -Headers @{ Authorization = "Bearer $($cfg.token)" }
         $state = $r.Content | ConvertFrom-Json
+        if (-not $state.pc) { throw 'server answer has no pc field' }
         $cache = [ordered]@{ fetchedAt = (Get-Date).ToUniversalTime().ToString('o'); pc = $state.pc; kid = $state.kid.name }
         Write-Json $CachePath $cache
         return @{ online = $true; pc = $state.pc; kid = $state.kid.name }
     } catch {
         $code = $null
         if ($_.Exception.Response) { $code = [int]$_.Exception.Response.StatusCode }
-        if ($code -eq 401 -or $code -eq 403) { return @{ unpaired = $true } }
+        if ($code -eq 401) { return @{ unauthorized = $true } }
         Log "offline: $($_.Exception.Message)"
         $c = Read-Json $CachePath
         if (-not $c) { return @{ online = $false; pc = $null } }
@@ -85,12 +86,12 @@ function Offline-Decision($pc) {
 
 Add-Type -Namespace Chores -Name Wts -MemberDefinition '[DllImport("wtsapi32.dll")] public static extern bool WTSLogoffSession(System.IntPtr server, int sessionId, bool wait);'
 
-# The kid's signed-in sessions: those where an Explorer runs as him (works on Home and Pro).
+# The kid's signed-in sessions: any session where a process runs as him (killing Explorer doesn't hide him).
 function Get-KidSessions($user) {
     $ids = @()
-    foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name = 'explorer.exe'" -ErrorAction SilentlyContinue)) {
-        try { $o = Invoke-CimMethod -InputObject $p -MethodName GetOwner } catch { continue }
-        if ($o.User -eq $user -and $ids -notcontains [int]$p.SessionId) { $ids += [int]$p.SessionId }
+    foreach ($p in @(Get-Process -IncludeUserName -ErrorAction SilentlyContinue)) {
+        if ($p.SessionId -eq 0 -or -not $p.UserName) { continue }
+        if (($p.UserName -split '\\')[-1] -eq $user -and $ids -notcontains [int]$p.SessionId) { $ids += [int]$p.SessionId }
     }
     return $ids
 }
@@ -118,7 +119,7 @@ function Set-Account($user, [bool]$enabled, $memo) {
     $acct = Get-LocalUser -Name $user -ErrorAction SilentlyContinue
     if (-not $acct) { Log "account $user not found"; return }
     if ($enabled) {
-        if (-not $acct.Enabled -and $memo.disabledByAgent) { Enable-LocalUser -Name $user; Log "enabled $user" }
+        if (-not $acct.Enabled) { Enable-LocalUser -Name $user; Log "enabled $user" }
         $memo.disabledByAgent = $false
     } else {
         if ($acct.Enabled) { Disable-LocalUser -Name $user; $memo.disabledByAgent = $true; Log "disabled $user" }
@@ -128,17 +129,26 @@ function Set-Account($user, [bool]$enabled, $memo) {
 function Invoke-Once($cfg) {
     $memo = Read-Json $MemoPath
     if (-not $memo) { $memo = [pscustomobject]@{ disabledByAgent = $false; lockedSince = $null } }
+    if ($null -eq $memo.PSObject.Properties['unauthorized']) { $memo | Add-Member -NotePropertyName unauthorized -NotePropertyValue 0 }
     $s = Get-State $cfg
     $user = $cfg.user
     $enforce = ($cfg.mode -eq 'enforce')
     $admin = Test-IsAdmin $user
 
-    if ($s.unpaired) {
+    # Only several 401s in a row mean the PC was unpaired (not a captive portal or a one-off error).
+    if ($s.unauthorized) { $memo.unauthorized = [int]$memo.unauthorized + 1 } else { $memo.unauthorized = 0 }
+    if ($s.unauthorized -and $memo.unauthorized -lt 3) {
+        Log "server said 401 ($($memo.unauthorized) of 3); keeping the last state"
+        Write-Json $MemoPath $memo
+        $c = Read-Json $CachePath
+        $s = @{ online = $false; pc = $(if ($c) { Offline-Decision $c.pc } else { $null }); kid = $(if ($c) { $c.kid } else { $null }) }
+    }
+    if ($s.unauthorized) {
         # The PC was removed in the parent app: stop locking.
         Set-Account $user $true $memo
         Write-Json $MemoPath $memo
         Write-Json $StatusPath ([ordered]@{ updatedAt = (Get-Date).ToString('o'); user = $user; mode = 'unpaired'; locked = $false; message = 'This PC is no longer paired. A parent can run the installer again.' })
-        Log 'unpaired: lock off'
+        Log 'unpaired (401 three times): lock off'
         return
     }
 
@@ -148,12 +158,16 @@ function Invoke-Once($cfg) {
     if ($locked) { if (-not $memo.lockedSince) { $memo.lockedSince = $now.ToString('o'); Log "locked: $($pc.reason) - $($pc.message)" } }
     elseif ($memo.lockedSince) { $memo.lockedSince = $null; Log 'unlocked' }
 
-    if ($enforce) {
+    if (-not $enforce) {
+        # Test mode never locks: if an earlier enforce run disabled the account, turn it back on.
+        Set-Account $user $true $memo
+    } else {
         if ($admin) {
             Log "WARNING: $user is an administrator; can't disable the account. Make it a Standard user."
         } else {
             Set-Account $user (-not $locked) $memo
         }
+        Write-Json $MemoPath $memo
         if ($locked) {
             $since = [datetime]::Parse($memo.lockedSince)
             foreach ($sid in (Get-KidSessions $user)) {
@@ -173,9 +187,11 @@ function Invoke-Once($cfg) {
         if (-not (Test-HelperRunning $sid)) { try { Start-ScheduledTask -TaskName 'Chores Helper' } catch { } }
     }
 
+    $helperOk = $true
+    foreach ($sid in (Get-KidSessions $user)) { if (-not (Test-HelperRunning $sid)) { $helperOk = $false } }
     Write-Json $MemoPath $memo
     Write-Json $StatusPath ([ordered]@{
-        updatedAt = $now.ToString('o'); user = $user; kid = $s.kid; mode = $cfg.mode; online = [bool]$s.online; admin = $admin
+        helperRunning = $helperOk; updatedAt = $now.ToString('o'); user = $user; kid = $s.kid; mode = $cfg.mode; online = [bool]$s.online; admin = $admin
         locked = $locked; reason = $pc.reason; until = $pc.until; message = $pc.message; upcoming = $pc.upcoming
     })
 }
