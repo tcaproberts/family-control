@@ -1,8 +1,11 @@
 /**
  * What a kid's Windows PC should do right now, worked out on the server so the PC agent
  * stays simple. Same rules as the iPhone (ios/Shared/FamilyState.swift lockReason):
- * bedtime > paused > routine gate > chores due; a Day Pass removes gates and "chores due",
- * and also tonight's bedtime when the parent chose "skip bedtime".
+ * bedtime > paused > routine gate > chores due > time up; a Day Pass removes gates, "chores due",
+ * and "time up", and also tonight's bedtime when the parent chose "skip bedtime".
+ *
+ * Time up: the PC shares one daily pool with the kid's iPad (pools.ts). The agent counts the PC's
+ * own minutes and reports them; `time` carries what it needs to lock on its own count, offline too.
  *
  * `schedule` lists the coming week's lock windows (bedtime and routine gates) so the PC can
  * keep locking on time when it can't reach the server.
@@ -26,9 +29,11 @@ export interface PcInput {
     plan: { slot: string; start: string; end: string }[];
   };
   choresLeft: number;   // daily-list chores (kids without routines)
+  /** The PC and iPad pool today. allowance null = no limit. */
+  time?: { daily: number; allowance: number | null; ipadMinutes: number; pcMinutes: number };
 }
 
-type Reason = "bedtime" | "paused" | "routine" | "choresDue";
+type Reason = "bedtime" | "paused" | "routine" | "choresDue" | "timeUp";
 interface Span { start: number; end: number; reason: Reason; title: string }
 
 const DAYS = 7;
@@ -80,6 +85,7 @@ export function pcView(x: PcInput, now = Date.now()) {
   const gate = x.routine.on && !x.dayPass.active && x.routine.current
     ? x.routine.gates.find((g) => g.slot === x.routine.current) ?? null : null;
 
+  const timeApplies = !!x.time && x.time.allowance != null && !x.dayPass.active;
   let reason: Reason | null = null, until: number | null = null, message = "";
   if (bedNow) {
     reason = "bedtime"; until = bedNow.end;
@@ -96,6 +102,9 @@ export function pcView(x: PcInput, now = Date.now()) {
   } else if (!x.routine.on && !x.approved && !x.dayPass.active) {
     reason = "choresDue";
     message = x.choresLeft ? `Chores first: ${x.choresLeft} left in the Chores app.` : "Waiting for a parent to approve today's chores.";
+  } else if (timeApplies && x.time!.ipadMinutes + x.time!.pcMinutes >= x.time!.allowance!) {
+    reason = "timeUp";
+    message = "That's your PC and iPad time for today. The PC unlocks again tomorrow.";
   }
 
   // The next locks coming up, for warnings: a Lock In countdown, bedtime, and routine gates.
@@ -112,6 +121,12 @@ export function pcView(x: PcInput, now = Date.now()) {
     until: until ? new Date(until).toISOString() : null,
     message,
     upcoming: upcoming.slice(0, 5),
+    // The PC and iPad pool, for the agent to lock on its own count (and offline). daily = a new day's
+    // allowance before the server is heard from; applies = false with no limit or a Day Pass.
+    time: x.time ? {
+      applies: timeApplies, daily: x.time.daily, allowance: x.time.allowance,
+      ipadMinutes: x.time.ipadMinutes, pcMinutes: x.time.pcMinutes,
+    } : null,
     // Offline fallback: windows the PC locks in by itself.
     schedule: [...beds, ...gatesLeft, ...pending]
       .sort((a, b) => a.start - b.start)

@@ -66,9 +66,10 @@ class Monitor: DeviceActivityMonitor {
         StateStore.save(state)
         if let before, let left = state.minutesLeft(), !state.dayPassActive(), state.lockReason() != .bedtime {
             if left == 0 && before > 0 {
-                notify(title: "Screen time is up", body: "That's your screen time for today. Your apps lock until tomorrow.")
+                notify(title: DailyTime.isTablet ? "PC and iPad time is up" : "Screen time is up",
+                       body: "That's your \(DailyTime.poolName) for today. Your apps lock until tomorrow.")
             } else if left > 0 && left <= DailyTime.step && before > DailyTime.step {
-                notify(title: "\(left) minutes of screen time left", body: "Save your game and start wrapping up.")
+                notify(title: "\(left) minutes of \(DailyTime.poolName) left", body: "Save your game and start wrapping up.")
             }
         }
         Shields.apply(state)

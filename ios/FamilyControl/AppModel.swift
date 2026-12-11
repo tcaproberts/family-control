@@ -177,7 +177,10 @@ final class AppModel: ObservableObject {
             reminders: k.kid.reminders,
             routine: ServerLock.Routine(on: on, windows: on ? (k.routine?.windows ?? []) : [],
                                         fallback: on ? k.routine?.fallbackWeek : nil),
-            time: k.screenTime.map { ServerLock.Time(daily: $0.dailyMinutes, allowance: $0.allowance) })
+            time: k.screenTime.map { t in
+                ServerLock.Time(daily: t.dailyMinutes, allowance: t.allowance,
+                                tablet: t.screens.map { ServerLock.Time.Pool(daily: $0.dailyMinutes, allowance: $0.ipadAllowance) })
+            })
         LockSync.merge(lock, into: &s, authorized: authStatus == .approved)
         LockSync.noteServerTime(k.serverTime.flatMap(ISO.parse))
         if let apps = k.apps { applyApps(apps) }
@@ -245,7 +248,8 @@ final class AppModel: ObservableObject {
         let key = "\(date)|\(used)"
         guard AppGroup.defaults.string(forKey: "usageReported") != key else { return }
         do {
-            let _: OK = try await API.shared.send("POST", "/api/kid/usage", ["date": date, "minutes": used])
+            let _: OK = try await API.shared.send("POST", "/api/kid/usage",
+                                                  ["date": date, "minutes": used, "device": DailyTime.deviceKind])
             AppGroup.defaults.set(key, forKey: "usageReported")
         } catch {}
     }
@@ -552,14 +556,19 @@ final class AppModel: ObservableObject {
         await parentCall("PATCH", "/api/kids/\(kidId)", ["neverLockCheck": on])
     }
 
-    /// Standard screen time a day once chores are done (0 = no daily limit).
+    /// Phone screen time a day once chores are done (0 = no daily limit).
     func setDailyMinutes(kidId: String, _ minutes: Int) async {
         await parentCall("PATCH", "/api/kids/\(kidId)", ["dailyMinutes": minutes])
     }
 
-    /// Add minutes to a kid's screen time today.
-    func addScreenTime(kidId: String, minutes: Int) async {
-        await parentCall("POST", "/api/kids/\(kidId)/time", ["minutes": minutes])
+    /// PC and iPad screen time a day, shared between them (0 = no daily limit).
+    func setScreensMinutes(kidId: String, _ minutes: Int) async {
+        await parentCall("PATCH", "/api/kids/\(kidId)", ["screensMinutes": minutes])
+    }
+
+    /// Add minutes to a kid's screen time today: pool "phone" or "screens" (the PC and iPad).
+    func addScreenTime(kidId: String, minutes: Int, pool: String) async {
+        await parentCall("POST", "/api/kids/\(kidId)/time", ["minutes": minutes, "pool": pool])
     }
 
     func setPenalties(kidId: String, late: Int?, missed: Int?) async {

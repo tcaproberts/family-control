@@ -44,7 +44,7 @@ struct KidHomeView: View {
                     if DailyTime.counting(model.state), let left = model.state.minutesLeft(),
                        let allowance = model.state.allowanceToday() {
                         HStack {
-                            Label("Screen time left today", systemImage: "hourglass")
+                            Label(DailyTime.isTablet ? "PC and iPad time left today" : "Screen time left today", systemImage: "hourglass")
                             Spacer()
                             Text("\(left) of \(allowance) min").monospacedDigit().bold()
                         }

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Standard screen time against a local `wrangler dev --port 8799` with migrations applied.
 # Checks the default 60 minutes, bonuses and penalties in today's allowance, the push payload,
-# the daily setting, "Add 15 minutes", and the device's usage report.
+# the daily setting, "Add 15 minutes", the device's usage report, and the two pools (phone; PC and iPad).
 set -euo pipefail
 B=${1:-http://localhost:8799}
 SETUP=${SETUP_TOKEN:-local-setup-token-1234567890}
@@ -41,3 +41,27 @@ check "out of range ignored" "$(req PATCH /api/kids/$A "$P" -d '{"dailyMinutes":
 check "off" "$(req PATCH /api/kids/$A "$P" -d '{"dailyMinutes":0}' | j "d['screenTime']['allowance']")" None
 req PATCH /api/kids/$A "$P" -d '{"dailyMinutes":60}' >/dev/null
 check "back to 60 + 15" "$(st "['allowance']")" 75
+
+echo "--- two pools: the phone, and the iPad and PC together"
+pair() { local c; c=$(req POST /api/pair-codes "$P" -d "{\"role\":\"kid\",\"kidId\":\"$A\"}" | j "d['code']"); curl -sS -X POST $B/api/pair -H 'content-type: application/json' -d "{\"code\":\"$c\",\"deviceName\":\"$1\"}" | j "d['token']"; }
+IPAD=$(pair "Tess iPad"); PC=$(pair "Tess PC")
+check "PC and iPad default" "$(st "['screens']['dailyMinutes']")" 60
+check "PC and iPad today (with the 15 added to both)" "$(st "['screens']['allowance']")" 75
+check "phone set 120" "$(req PATCH /api/kids/$A "$P" -d '{"dailyMinutes":120}' | j "d['screenTime']['phone']['allowance']")" 135
+check "PC and iPad set 60" "$(req PATCH /api/kids/$A "$P" -d '{"screensMinutes":60}' | j "d['screenTime']['screens']['allowance']")" 75
+check "add 10 to phone only" "$(req POST /api/kids/$A/time "$P" -d '{"minutes":10,"pool":"phone"}' | j "(d['screenTime']['phone']['allowance'], d['screenTime']['screens']['allowance'])")" "(145, 75)"
+check "add 5 to PC and iPad only" "$(req POST /api/kids/$A/time "$P" -d '{"minutes":5,"pool":"screens"}' | j "(d['screenTime']['phone']['allowance'], d['screenTime']['screens']['allowance'])")" "(145, 80)"
+check "bad pool refused" "$(req POST /api/kids/$A/time "$P" -d '{"minutes":5,"pool":"tv"}' | j "d.get('error','')")" "pool must be phone or screens"
+req POST /api/kid/usage "$IPAD" -d "{\"date\":\"$DATE\",\"minutes\":30,\"device\":\"tablet\"}" >/dev/null
+check "iPad minutes go to the shared pool" "$(st "['screens']['usedMinutes']")" 30
+check "phone untouched" "$(st "['phone']['usedMinutes']")" 20
+req POST /api/kids/$A/unlock "$P" >/dev/null   # chores approved, so only time can lock the PC
+check "PC sees 50 left" "$(req GET /api/kid/state "$PC" | j "(d['pc']['locked'], d['pc']['time']['allowance'] - d['pc']['time']['ipadMinutes'])")" "(False, 50)"
+req POST /api/kid/usage "$PC" -d "{\"date\":\"$DATE\",\"minutes\":40,\"device\":\"pc\"}" >/dev/null
+check "iPad told 80 less the PC's 40" "$(st "['screens']['ipadAllowance']")" 40
+check "10 left" "$(st "['screens']['minutesLeft']")" 10
+req POST /api/kid/usage "$PC" -d "{\"date\":\"$DATE\",\"minutes\":50,\"device\":\"pc\"}" >/dev/null
+check "PC locks: time up" "$(req GET /api/kid/state "$PC" | j "(d['pc']['locked'], d['pc']['reason'])")" "(True, 'timeUp')"
+check "phone still has time" "$(st "['phone']['allowance'] - d['screenTime']['phone']['usedMinutes']")" 125
+req POST /api/day-pass "$P" -d "{\"kidId\":\"$A\"}" >/dev/null
+check "Day Pass lifts it on the PC" "$(req GET /api/kid/state "$PC" | j "(d['pc']['locked'], d['pc']['time']['applies'])")" "(False, False)"

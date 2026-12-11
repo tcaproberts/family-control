@@ -9,7 +9,7 @@ const dev = (o) => ({ id: "d1", role: "kid", name: "Penny's iPhone", kidId: "p",
   platform: "ios", report: null, reportAt: ago(1), pushOkAt: ago(2), pushError: null, pushErrorAt: null, ...o });
 const ios = (o = {}) => reportIn({ platform: "ios", model: "iPhone", appVersion: "1.0", build: "57", buildDate: ago(24 * 10), testFlight: true,
   screenTime: "approved", always: { apps: 2, categories: 0, sites: 0 }, ...o });
-const win = (o = {}) => reportIn({ platform: "windows", agentVersion: "2026.12.10", mode: "enforce", admin: false, accountFound: true, ...o });
+const win = (o = {}) => reportIn({ platform: "windows", agentVersion: "2026.12.11", mode: "enforce", admin: false, accountFound: true, ...o });
 const base = (devices, o = {}) => ({ now, tz: "America/New_York", pushConfigured: true,
   kids: [{ id: "p", name: "Penny", neverLockCheck: true }, { id: "k", name: "Kadyn", neverLockCheck: false }],
   devices, aiMode: "off", aiKey: false, ai: {}, aiStuck: 0, ...o });
@@ -39,6 +39,8 @@ assert.deepEqual(keys(base([dev({ name: "X (PC)", platform: "windows", lastSeen:
 assert.deepEqual(keys(base([dev({ name: "KADYN-PC (PC)", platform: null, kidId: "k" })])), ["dev:d1:agent"]);
 assert.deepEqual(keys(base([dev({ name: "P (PC)", platform: "windows", kidId: "k", report: win({ mode: "watch", admin: true }) })])),
   ["dev:d1:admin", "dev:d1:testmode"]);
+// An agent from before PC time counting asks for an update.
+assert.deepEqual(keys(base([dev({ name: "Q (PC)", platform: "windows", report: win({ agentVersion: "2026.12.10" }) })])), ["dev:d1:agent-time"]);
 
 // Pushes: server key missing; a phone without a token; a dead token; a newer success clears it.
 assert.deepEqual(keys(base([], { pushConfigured: false })), ["server:push"]);

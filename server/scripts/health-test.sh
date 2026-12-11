@@ -22,7 +22,7 @@ PHONE=$(pair "Test iPhone"); PC=$(pair "TESTPC (PC)")
 expect "new devices (old PC agent)" "dev:agent server:push"
 
 req POST /api/kid/health "$PHONE" -d '{"platform":"ios","model":"iPhone","build":"57","buildDate":"2026-09-20T12:00:00Z","testFlight":true,"screenTime":"denied","always":{"apps":0,"categories":0,"sites":0}}' >/dev/null
-req POST /api/kid/health "$PC" -d '{"platform":"windows","agentVersion":"2026.12.10","mode":"watch","admin":true,"accountFound":true}' >/dev/null
+req POST /api/kid/health "$PC" -d '{"platform":"windows","agentVersion":"2026.12.11","mode":"watch","admin":true,"accountFound":true}' >/dev/null
 expect "after reports" "dev:57 dev:admin dev:screentime dev:testmode server:push"
 
 echo "turn on the never-lock warning for this kid"
@@ -30,7 +30,7 @@ req PATCH /api/kids/$KID "$P" -d '{"neverLockCheck":true}' | j "d['kid']['neverL
 expect "with never-lock warning" "dev:57 dev:admin dev:neverlock dev:screentime dev:testmode server:push"
 
 req POST /api/kid/health "$PHONE" -d '{"platform":"ios","model":"iPhone","build":"58","buildDate":"2026-12-09T12:00:00Z","testFlight":true,"screenTime":"approved","always":{"apps":2,"categories":0,"sites":0}}' >/dev/null
-req POST /api/kid/health "$PC" -d '{"platform":"windows","agentVersion":"2026.12.10","mode":"enforce","admin":false,"accountFound":true}' >/dev/null
+req POST /api/kid/health "$PC" -d '{"platform":"windows","agentVersion":"2026.12.11","mode":"enforce","admin":false,"accountFound":true}' >/dev/null
 expect "fixed" "server:push"
 
 echo "bad report -> $(req POST /api/kid/health "$PHONE" -d '{"platform":"mac"}')"
