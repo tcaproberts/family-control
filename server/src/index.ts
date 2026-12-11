@@ -130,6 +130,7 @@ function choreRowsIn(v: unknown, max = 150): ChoreChartRow[] {
 }
 
 /** Chore names a parent keeps in Settings to pick from when adding a chore. */
+const STANDARD_MAX = 150;
 function choreList(v: unknown, max = 50): string[] {
   if (!Array.isArray(v)) return [];
   const out: string[] = [];
@@ -140,6 +141,24 @@ function choreList(v: unknown, max = 50): string[] {
   return out.slice(0, max);
 }
 
+/**
+ * Puts chore names in the family's standard chores list (Settings → Chore list) when they aren't there yet,
+ * so every chore the family gives a kid can be picked again. Names a parent deleted come back only if a
+ * chore by that name is added or renamed again.
+ */
+function rememberChores(env: Env, titles: string[]): Promise<unknown> | undefined {
+  const names = titles.map((t) => t.trim()).filter(Boolean);
+  if (!names.length) return;
+  return (async () => {
+    const row = await env.DB.prepare("SELECT v FROM settings WHERE k = 'standardChores'").first<{ v: string }>();
+    const have = choreList(row ? JSON.parse(row.v) : [], STANDARD_MAX);
+    const next = choreList([...have, ...names], STANDARD_MAX);
+    if (next.length === have.length) return;
+    await env.DB.prepare("INSERT INTO settings (k, v) VALUES ('standardChores', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v")
+      .bind(JSON.stringify(next)).run();
+  })();
+}
+
 async function readSettings(env: Env): Promise<Settings> {
   const rows = await env.DB.prepare("SELECT k, v FROM settings").all<{ k: string; v: string }>();
   const m: Json = {};
@@ -148,7 +167,7 @@ async function readSettings(env: Env): Promise<Settings> {
   const wait = Number(m.aiWaitMinutes);
   const mins = (v: unknown, d: number) => (typeof v === "number" && Number.isFinite(v) ? v : d);
   return { photoProof: m.photoProof === true, aiMode, aiWaitMinutes: Number.isFinite(wait) ? wait : 15,
-    standardChores: choreList(m.standardChores), hiddenChores: choreList(m.hiddenChores, 100),
+    standardChores: choreList(m.standardChores, STANDARD_MAX), hiddenChores: choreList(m.hiddenChores, 100),
     noSchoolIcsUrl: typeof m.noSchoolIcsUrl === "string" && m.noSchoolIcsUrl ? m.noSchoolIcsUrl : null,
     penaltyLateMinutes: mins(m.penaltyLateMinutes, 15), penaltyMissedMinutes: mins(m.penaltyMissedMinutes, 30),
     choreRows: choreRowsIn(m.choreRows) };
@@ -698,6 +717,7 @@ async function choreChart(env: Env, ctx: ExecutionContext, b: Json): Promise<Res
     x === null ? null : typeof x === "string" && REF_KEY.test(x) ? x : undefined;
   const weekdaysJson = (x: unknown) => { const d = R.weekdaysIn(x); return d ? JSON.stringify(d) : null; };
   const dropped = new Set<string>();   // reference photos no longer on a chore, removed from storage after
+  const named: string[] = [];          // chore names added or renamed here, for the standard chores list
 
   for (const id of removes) {
     const c = byId.get(id);
@@ -722,6 +742,7 @@ async function choreChart(env: Env, ctx: ExecutionContext, b: Json): Promise<Res
         has.delete(keyOf(c.kid_id, c.slot, c.title));
         has.add(key);
         stmts.push(env.DB.prepare("UPDATE chores SET title = ?, slot = ? WHERE id = ?").bind(title, slot, u.id));
+        if (title !== c.title) named.push(title);
         c.title = title; c.slot = slot;
       }
     }
@@ -752,6 +773,7 @@ async function choreChart(env: Env, ctx: ExecutionContext, b: Json): Promise<Res
     const key = keyOf(kidId, slot, title);
     if (has.has(key)) continue;
     has.add(key);
+    named.push(title);
     const approval = R.isApproval(a.approval) ? a.approval : slot ? "self" : "parent";
     const dayTypes = R.dayTypesIn(a.dayTypes) ?? [...R.DAY_TYPES];
     stmts.push(env.DB.prepare("INSERT INTO chores (id, kid_id, title, needs_photo, sort, created_at, slot, day_types, approval, carry, weekdays, ref_photo, show_ref) " +
@@ -782,12 +804,16 @@ async function choreChart(env: Env, ctx: ExecutionContext, b: Json): Promise<Res
   }
 
   if (Array.isArray(b.rows)) {
+    // A row new to the chart (even one nobody has yet) goes in the standard chores list too.
+    const kept = new Set((await readSettings(env)).choreRows.map((r) => r.title.toLowerCase()));
+    for (const r of choreRowsIn(b.rows)) if (!kept.has(r.title.toLowerCase())) named.push(r.title);
     stmts.push(env.DB.prepare("INSERT INTO settings (k, v) VALUES ('choreRows', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v")
       .bind(JSON.stringify(choreRowsIn(b.rows))));
   }
 
   for (const id of removes) { const k = existing.find((c) => c.id === id)?.ref_photo; if (k) dropped.add(k); }
   if (stmts.length) await env.DB.batch(stmts);
+  await rememberChores(env, named);
   // A dropped reference photo is removed from storage once no chore uses it.
   ctx.waitUntil((async () => {
     for (const k of dropped) {
@@ -1003,7 +1029,7 @@ async function parentRoutes(req: Request, env: Env, ctx: ExecutionContext, dev: 
     if (typeof b.photoProof === "boolean") stmts.push(["photoProof", b.photoProof]);
     if (b.aiMode === "off" || b.aiMode === "backup" || b.aiMode === "always") stmts.push(["aiMode", b.aiMode]);
     if (typeof b.aiWaitMinutes === "number" && b.aiWaitMinutes >= 1 && b.aiWaitMinutes <= 240) stmts.push(["aiWaitMinutes", Math.round(b.aiWaitMinutes)]);
-    if (Array.isArray(b.standardChores)) stmts.push(["standardChores", choreList(b.standardChores)]);
+    if (Array.isArray(b.standardChores)) stmts.push(["standardChores", choreList(b.standardChores, STANDARD_MAX)]);
     if (Array.isArray(b.hiddenChores)) stmts.push(["hiddenChores", choreList(b.hiddenChores, 100)]);
     if (b.noSchoolIcsUrl === null || b.noSchoolIcsUrl === "") stmts.push(["noSchoolIcsUrl", ""]);
     else if (typeof b.noSchoolIcsUrl === "string") {
@@ -1068,6 +1094,7 @@ async function parentRoutes(req: Request, env: Env, ctx: ExecutionContext, dev: 
       "VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(sort), 0) + 1 FROM shared_chores), ?, ?)")
       .bind(id, v.title, v.slot, JSON.stringify(v.dayTypes), v.approval, v.carry ? 1 : 0, JSON.stringify(v.kidIds), nowIso(),
         v.weekdays ? JSON.stringify(v.weekdays) : null).run();
+    await rememberChores(env, [v.title ?? ""]);
     await refreshAllKids(env, ctx, "Chores updated", "A shared chore changed.");
     return json(await familyView(env));
   }
@@ -1170,6 +1197,7 @@ async function parentRoutes(req: Request, env: Env, ctx: ExecutionContext, dev: 
         v.title ?? row.title, v.slot ?? row.slot, v.dayTypes ? JSON.stringify(v.dayTypes) : row.day_types, v.approval ?? row.approval,
         v.carry === undefined ? row.carry : v.carry ? 1 : 0, v.kidIds ? JSON.stringify(v.kidIds) : row.kid_ids,
         v.weekdays === undefined ? row.weekdays : v.weekdays ? JSON.stringify(v.weekdays) : null, mm[1]).run();
+      if (v.title && v.title !== row.title) await rememberChores(env, [v.title]);
     }
     await refreshAllKids(env, ctx, "Chores updated", "A shared chore changed.");
     return json(await familyView(env));
@@ -1341,6 +1369,7 @@ async function parentRoutes(req: Request, env: Env, ctx: ExecutionContext, dev: 
     await env.DB.prepare("INSERT INTO chores (id, kid_id, title, needs_photo, sort, created_at, slot, day_types, approval, carry) " +
       "VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(sort), 0) + 1 FROM chores WHERE kid_id = ?), ?, ?, ?, ?, ?)")
       .bind(id, mm[1], title, b.needsPhoto === true || approval === "photo" ? 1 : 0, mm[1], nowIso(), slot, JSON.stringify(dayTypes), approval, b.carry === false ? 0 : 1).run();
+    await rememberChores(env, [title]);
     if (slot) ctx.waitUntil(notifyKid(env, mm[1], "Chores updated", "Your routine changed."));
     return json(await kidView(env, mm[1]));
   }
@@ -1353,7 +1382,10 @@ async function parentRoutes(req: Request, env: Env, ctx: ExecutionContext, dev: 
       await env.DB.prepare("UPDATE chores SET active = 0 WHERE id = ?").bind(mm[1]).run();
     } else {
       const b = await body(req);
-      if (typeof b.title === "string" && str(b.title, 80)) await env.DB.prepare("UPDATE chores SET title = ? WHERE id = ?").bind(str(b.title, 80), mm[1]).run();
+      if (typeof b.title === "string" && str(b.title, 80)) {
+        await env.DB.prepare("UPDATE chores SET title = ? WHERE id = ?").bind(str(b.title, 80), mm[1]).run();
+        await rememberChores(env, [str(b.title, 80)]);
+      }
       if (typeof b.needsPhoto === "boolean") await env.DB.prepare("UPDATE chores SET needs_photo = ? WHERE id = ?").bind(b.needsPhoto ? 1 : 0, mm[1]).run();
       if (b.slot === null || R.isSlot(b.slot)) await env.DB.prepare("UPDATE chores SET slot = ? WHERE id = ?").bind(b.slot, mm[1]).run();
       const dts = R.dayTypesIn(b.dayTypes);
