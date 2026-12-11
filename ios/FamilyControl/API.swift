@@ -15,6 +15,7 @@ struct KidInfo: Codable, Hashable, Identifiable {
     var weekendBedtimeStart: String?   // nil = same as school nights
     var weekendBedtimeEnd: String?
     var reminders: [String]?
+    var neverLockCheck: Bool?          // health check: warn if a device's never-lock list is empty
 }
 
 struct ChoreDTO: Codable, Hashable, Identifiable {
@@ -337,6 +338,21 @@ struct FamilyResponse: Codable {
     let kids: [KidView]
     let settings: Settings
     var routines: FamilyRoutinesDTO?
+    var health: HealthDTO?
+}
+
+/// The server's health check: red items only (an empty list means all green).
+struct HealthDTO: Codable, Hashable {
+    var red: [HealthItem]
+    var line: String?
+}
+
+struct HealthItem: Codable, Hashable, Identifiable {
+    let key: String
+    let title: String
+    let detail: String
+    var safety: Bool?
+    var id: String { key }
 }
 
 struct PairResponse: Codable {

@@ -14,6 +14,8 @@ $MemoPath   = Join-Path $Dir 'memo.json'     # what the agent did: disabledByAge
 $StatusPath = Join-Path $Dir 'status.json'   # what the helper reads (no secrets; Users can read)
 $LogPath    = Join-Path $Dir 'agent.log'
 $GraceMinutes = 2
+$AgentVersion = '2026.12.10'     # sent with the health report; bump when agent.ps1 changes
+$HealthEveryMinutes = 10
 
 function Log($msg) {
     $line = '{0:yyyy-MM-dd HH:mm:ss} {1}' -f (Get-Date), $msg
@@ -189,11 +191,31 @@ function Invoke-Once($cfg) {
 
     $helperOk = $true
     foreach ($sid in (Get-KidSessions $user)) { if (-not (Test-HelperRunning $sid)) { $helperOk = $false } }
+    if ($s.online) {
+        $found = [bool](Get-LocalUser -Name $user -ErrorAction SilentlyContinue)
+        Send-Health $cfg $memo ([ordered]@{ mode = $cfg.mode; admin = $admin; accountFound = $found; helperRunning = $helperOk; online = $true })
+    }
     Write-Json $MemoPath $memo
     Write-Json $StatusPath ([ordered]@{
         helperRunning = $helperOk; updatedAt = $now.ToString('o'); user = $user; kid = $s.kid; mode = $cfg.mode; online = [bool]$s.online; admin = $admin
         locked = $locked; reason = $pc.reason; until = $pc.until; message = $pc.message; upcoming = $pc.upcoming
     })
+}
+
+# ---------- health report (the server's health check) ----------
+
+# Every 10 minutes: test or enforce mode, whether the boy's account is an administrator (the lock
+# can't hold then), and whether it exists. No family data; the server keeps only the last report.
+function Send-Health($cfg, $memo, $fields) {
+    if ($null -eq $memo.PSObject.Properties['healthAt']) { $memo | Add-Member -NotePropertyName healthAt -NotePropertyValue $null }
+    if ($memo.healthAt -and ((Get-Date) - [datetime]::Parse($memo.healthAt)).TotalMinutes -lt $HealthEveryMinutes) { return }
+    try {
+        $body = [ordered]@{ platform = 'windows'; agentVersion = $AgentVersion }
+        foreach ($k in $fields.Keys) { $body[$k] = $fields[$k] }
+        Invoke-WebRequest -Uri ($cfg.server.TrimEnd('/') + '/api/kid/health') -Method Post -UseBasicParsing -TimeoutSec 20 `
+            -ContentType 'application/json' -Body ($body | ConvertTo-Json) -Headers @{ Authorization = "Bearer $($cfg.token)" } | Out-Null
+        $memo.healthAt = (Get-Date).ToString('o')
+    } catch { Log "health report failed: $($_.Exception.Message)" }
 }
 
 # ---------- main: 4 checks, 15 seconds apart (the task starts this every minute) ----------

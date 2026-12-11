@@ -33,6 +33,8 @@ targets:
         UIBackgroundModes: [remote-notification]
         NSCameraUsageDescription: Take a photo to show a chore is done.
         NSFaceIDUsageDescription: Face ID keeps the parent controls private.
+        # When CI built this (UTC). The health check warns before a TestFlight build's 90 days run out.
+        FCBuildDate: $(FC_BUILD_DATE)
     scheme: {}
     settings:
       base:
@@ -46,6 +48,7 @@ targets:
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
         ENABLE_PREVIEWS: YES
+        FC_BUILD_DATE: ""   # set by .github/workflows/ios.yml when it archives
 
   Monitor:
     type: app-extension

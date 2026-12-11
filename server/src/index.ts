@@ -1,9 +1,10 @@
 // Family Control server: one family's kids, chores, approvals, photos, and pause state.
 // Parents approve from their own phones; kid devices read their state and lock or unlock.
-import { sendPush, alertPayload, APNS_MAX_BYTES, type PushMessage, type PushTarget } from "./apns";
+import { sendPush, alertPayload, APNS_MAX_BYTES, type PushMessage, type PushResult, type PushTarget } from "./apns";
 import { reviewPhoto, type PhotoVerdict } from "./gemini";
 import * as R from "./routines";
 import { pcView } from "./pc";
+import * as H from "./health";
 
 export interface Env {
   DB: D1Database;
@@ -16,6 +17,7 @@ export interface Env {
   APNS_KEY_ID?: string;
   APNS_TEAM_ID?: string;
   GEMINI_API_KEY?: string;
+  HEALTH_TOKEN?: string;   // read-only: the laptop's morning brief reads GET /api/health/status with it
 }
 
 type Role = "parent" | "kid";
@@ -151,6 +153,7 @@ interface KidRow {
   day_pass_date: string | null; day_pass_skip_bedtime: number;
   lock_mode: string; apps_block: string | null; apps_allow: string | null; apps_updated_by: string | null; apps_updated_at: string | null;
   device_apps: string | null; device_clear_seq: number; penalty_late: number | null; penalty_missed: number | null;
+  never_lock_check: number;
 }
 interface ChoreRow {
   id: string; kid_id: string; title: string; needs_photo: number; sort: number;
@@ -246,6 +249,7 @@ async function kidView(env: Env, kidId: string, w?: R.World) {
       id: kid.id, name: kid.name, bedtimeStart: kid.bedtime_start, bedtimeEnd: kid.bedtime_end,
       weekendBedtimeStart: kid.weekend_bedtime_start, weekendBedtimeEnd: kid.weekend_bedtime_end,
       reminders: JSON.parse(kid.reminders || "[]") as string[],
+      neverLockCheck: !!kid.never_lock_check,
     },
     date,
     // The daily list (kids without routines). Routine chores are in routineChores.
@@ -270,21 +274,38 @@ async function familyView(env: Env) {
   const w = await world(env, settings);
   const views = [];
   for (const k of kids.results) views.push(await kidView(env, k.id, w));
-  const devices = await env.DB.prepare("SELECT role, name, kid_id, last_seen FROM devices ORDER BY created_at").all();
-  return { kids: views.filter(Boolean), settings, routines: R.familyRoutines(w, today(env)), devices: devices.results, serverTime: nowIso() };
+  const devices = await env.DB.prepare("SELECT role, name, kid_id, last_seen, platform FROM devices ORDER BY created_at").all();
+  return { kids: views.filter(Boolean), settings, routines: R.familyRoutines(w, today(env)), devices: devices.results, serverTime: nowIso(),
+    health: await healthNow(env, settings) };
+}
+
+/** The red items right now (empty = all green). */
+async function healthNow(env: Env, settings?: Settings) {
+  const s = settings ?? await readSettings(env);
+  try {
+    const red = H.evaluate(await H.loadHealth(env, s.aiMode, s.aiWaitMinutes));
+    return { red, line: H.briefLine(red), checkedAt: nowIso() };
+  } catch (e) {
+    console.error("health check failed", e);
+    return { red: [] as H.RedItem[], line: "Family Control: the health check itself failed. Look at the server logs.", checkedAt: nowIso(), failed: true };
+  }
 }
 
 /* ---------- push ---------- */
 
 async function pushTargets(env: Env, where: string, ...binds: unknown[]): Promise<PushTarget[]> {
-  const rows = await env.DB.prepare(`SELECT apns_token, apns_env FROM devices WHERE apns_token IS NOT NULL AND ${where}`)
-    .bind(...binds).all<{ apns_token: string; apns_env: string }>();
-  return rows.results.map((r) => ({ token: r.apns_token, sandbox: r.apns_env !== "production" }));
+  const rows = await env.DB.prepare(`SELECT token_hash, apns_token, apns_env FROM devices WHERE apns_token IS NOT NULL AND ${where}`)
+    .bind(...binds).all<{ token_hash: string; apns_token: string; apns_env: string }>();
+  return rows.results.map((r) => ({ token: r.apns_token, sandbox: r.apns_env !== "production", id: r.token_hash }));
 }
+
+/** Keep Apple's answer per device, so the health check sees a phone that stopped getting pushes. */
+const recordPush = (env: Env) => (results: PushResult[]) =>
+  H.recordPush(env, results.filter((r) => r.target.id).map((r) => ({ tokenHash: r.target.id!, ok: r.ok, error: r.error })));
 
 async function notifyParents(env: Env, title: string, bodyText: string, data: Json, category?: string) {
   const targets = await pushTargets(env, "role = 'parent'");
-  await sendPush(env, targets, { title, body: bodyText, data, category });
+  await sendPush(env, targets, { title, body: bodyText, data, category }, recordPush(env));
 }
 
 /**
@@ -336,7 +357,7 @@ async function notifyKid(env: Env, kidId: string, title: string, bodyText: strin
   } catch (e) {
     console.warn("lock snapshot failed; sending a refresh-only push", e);
   }
-  await sendPush(env, targets, msg);
+  await sendPush(env, targets, msg, recordPush(env));
 }
 
 /* ---------- decisions ---------- */
@@ -400,6 +421,7 @@ async function aiReview(env: Env, sub: SubRow) {
     return;
   }
   const results: (PhotoVerdict & { choreId: string; title: string })[] = [];
+  let asked = false; // whether Gemini was called at all (duplicates and missing photos skip it)
   for (const item of photoItems) {
     if (item.duplicate) {
       results.push({ choreId: item.choreId, title: item.title, verdict: "not_done", reason: "This is the same photo as an earlier day." });
@@ -411,8 +433,13 @@ async function aiReview(env: Env, sub: SubRow) {
       continue;
     }
     const v = await reviewPhoto(env, item.title, new Uint8Array(buf));
+    asked = true;
     results.push({ choreId: item.choreId, title: item.title, ...v });
   }
+  // The health check keeps whether the AI answered; the error text stays out of what parents see.
+  const failed = results.find((r) => r.error);
+  if (asked) await H.recordAi(env, !failed, failed?.error);
+  for (const r of results) delete r.error;
   await env.DB.prepare("UPDATE submissions SET ai_checked = 1, ai_result = ? WHERE id = ?")
     .bind(JSON.stringify(results), sub.id).run();
 
@@ -444,6 +471,13 @@ async function handle(req: Request, env: Env, ctx: ExecutionContext): Promise<Re
     const r = await fetch("https://raw.githubusercontent.com/tcaproberts/family-control/main/windows/install.ps1");
     if (!r.ok) return fail(502, "Couldn't fetch the installer. Try again in a minute.");
     return new Response(await r.text(), { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+  }
+
+  // Health for the laptop's morning brief (read-only, its own secret): { red: [...], line }.
+  if (path === "/api/health/status" && m === "GET") {
+    const t = bearer(req);
+    if (!env.HEALTH_TOKEN || !t || !eq(t, env.HEALTH_TOKEN)) return fail(401, "unauthorized");
+    return json(await healthNow(env));
   }
 
   // Pairing: a code from a parent (or the setup script) turns into a device token.
@@ -579,6 +613,16 @@ async function kidRoutes(req: Request, env: Env, ctx: ExecutionContext, dev: Dev
     const counts = countsIn(b.counts);
     if (counts) await env.DB.prepare("UPDATE kids SET device_apps = ? WHERE id = ?").bind(JSON.stringify(counts), kidId).run();
     return kidStateOut(env, kidId);
+  }
+
+  // A kid device's health report: Screen Time permission, never-lock list, app build (iPhone and
+  // iPad), or agent mode and account type (Windows PC). See health.ts.
+  if (path === "/api/kid/health" && m === "POST") {
+    const r = H.reportIn(await body(req));
+    if (!r) return fail(400, "bad health report");
+    await env.DB.prepare("UPDATE devices SET platform = ?, report = ?, report_at = ? WHERE token_hash = ?")
+      .bind(r.platform, JSON.stringify(r), nowIso(), dev.tokenHash).run();
+    return json({ ok: true });
   }
 
   if (path === "/api/kid/photo" && m === "POST") {
@@ -923,7 +967,14 @@ async function parentRoutes(req: Request, env: Env, ctx: ExecutionContext, dev: 
       const list = b.reminders.map((r) => str(r, 80)).filter(Boolean).slice(0, 12);
       await env.DB.prepare("UPDATE kids SET reminders = ? WHERE id = ?").bind(JSON.stringify(list), mm[1]).run();
     }
-    ctx.waitUntil(notifyKid(env, mm[1], "Schedule updated", "Your bedtime settings changed."));
+    // Health check: warn when this kid's iPhone or iPad has nothing on its never-lock list.
+    if (typeof b.neverLockCheck === "boolean") {
+      await env.DB.prepare("UPDATE kids SET never_lock_check = ? WHERE id = ?").bind(b.neverLockCheck ? 1 : 0, mm[1]).run();
+    }
+    // Only the health warning changed: nothing on the kid's devices changes, so no push to them.
+    if (Object.keys(b).some((k) => k !== "neverLockCheck")) {
+      ctx.waitUntil(notifyKid(env, mm[1], "Schedule updated", "Your bedtime settings changed."));
+    }
     return json(await kidView(env, mm[1]));
   }
 
@@ -1052,6 +1103,14 @@ async function scheduled(env: Env) {
     await R.closeDueGates(w, deps(env));
     await R.announceOpeningGates(w, deps(env));
   } catch (e) { console.error("routine tick failed", e); }
+
+  // Every 15 minutes: the health check. Silent unless something new is red; then one push to the parents.
+  if (new Date().getUTCMinutes() % 15 === 3) {
+    try {
+      await H.healthTick(env, settings.aiMode, settings.aiWaitMinutes,
+        (title, text) => notifyParents(env, title, text, { health: true }));
+    } catch (e) { console.error("health tick failed", e); }
+  }
 
   // Once an hour (minute 17): refresh the no-school calendar.
   if (new Date().getUTCMinutes() === 17 && settings.noSchoolIcsUrl) {

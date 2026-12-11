@@ -143,6 +143,21 @@ function Set-Mode($mode) {
     Say "Mode is now: $mode" Green
 }
 
+# Newer agent and helper files, keeping the pairing, mode, and account (Install-Files starts over).
+function Do-Update {
+    Assert-Admin
+    if (-not (Test-Path $Config)) { Say 'This PC isn''t set up yet. Choose 1 to install.' Yellow; return }
+    foreach ($f in 'agent.ps1', 'helper.ps1') {
+        $tmp = Join-Path $env:TEMP "chores-$f"
+        Invoke-WebRequest -Uri "$RawBase/$f" -OutFile $tmp -UseBasicParsing
+        Copy-Item -Path $tmp -Destination (Join-Path $AppDir $f) -Force
+        Remove-Item $tmp -Force
+    }
+    Lock-Down $AppDir $true
+    Start-ScheduledTask -TaskName $AgentTask
+    Say 'Updated the Chores agent. Pairing and mode are unchanged.' Green
+}
+
 function Show-Status {
     $st = Join-Path $DataDir 'status.json'
     if (-not (Test-Path $st)) { Say 'No status yet. Wait a minute and try again.' Yellow; return }
@@ -189,11 +204,13 @@ Say '  2. Show status'
 Say '  3. Turn on locking (enforce)'
 Say '  4. Back to test mode (no locking)'
 Say '  5. Uninstall'
-switch (Ask 'Choose 1-5') {
+Say '  6. Update the agent (keeps the pairing)'
+switch (Ask 'Choose 1-6') {
     '1' { Do-Install }
     '2' { Show-Status }
     '3' { Set-Mode 'enforce'; Start-Sleep -Seconds 20; Show-Status }
     '4' { Set-Mode 'watch' }
     '5' { Do-Uninstall }
+    '6' { Do-Update; Start-Sleep -Seconds 20; Show-Status }
     default { Say 'Nothing done.' }
 }
