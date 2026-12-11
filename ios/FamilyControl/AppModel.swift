@@ -254,6 +254,9 @@ final class AppModel: ObservableObject {
             "always": ["apps": a.apps, "categories": a.categories, "sites": a.sites],
         ]
         if let date = info["FCBuildDate"] as? String, !date.isEmpty { body["buildDate"] = date }
+        // Where the last lock push got to on this phone (see PushTrace). Changes with every push, so
+        // the next app open after a test sends a fresh report.
+        if let p = PushTrace.last() { body["lastPush"] = p }
 
         let d = AppGroup.defaults
         let fingerprint = (try? JSONSerialization.data(withJSONObject: body, options: .sortedKeys))
