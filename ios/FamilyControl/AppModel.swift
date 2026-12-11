@@ -34,6 +34,7 @@ final class AppModel: ObservableObject {
             Shields.saveSelection(selection, lockMode)
             if role == .kid {
                 Shields.apply(state)
+                DailyTime.sync(state)
                 reportDeviceApps()
             }
         }
@@ -44,6 +45,7 @@ final class AppModel: ObservableObject {
             Shields.saveAlways(alwaysAllowed)
             if role == .kid {
                 Shields.apply(state)
+                DailyTime.sync(state)
                 reportDeviceApps()
                 Task { await reportHealth() }
             }
@@ -144,8 +146,12 @@ final class AppModel: ObservableObject {
             // Apply the locks even when nothing changed in memory: the Monitor extension or a
             // background wake may have left the shields out of step with the saved state, and
             // the parent's app lists may have changed.
-            if authStatus == .approved { Shields.apply(s) }
+            if authStatus == .approved {
+                Shields.apply(s)
+                DailyTime.sync(s)   // the apps that lock, or the limit, may have changed
+            }
             await reportHealth()
+            await reportUsage()
         case nil:
             break
         }
@@ -170,7 +176,8 @@ final class AppModel: ObservableObject {
                 weekendEnd: k.kid.weekendBedtimeEnd.flatMap(FamilyState.components)),
             reminders: k.kid.reminders,
             routine: ServerLock.Routine(on: on, windows: on ? (k.routine?.windows ?? []) : [],
-                                        fallback: on ? k.routine?.fallbackWeek : nil))
+                                        fallback: on ? k.routine?.fallbackWeek : nil),
+            time: k.screenTime.map { ServerLock.Time(daily: $0.dailyMinutes, allowance: $0.allowance) })
         LockSync.merge(lock, into: &s, authorized: authStatus == .approved)
         LockSync.noteServerTime(k.serverTime.flatMap(ISO.parse))
         if let apps = k.apps { applyApps(apps) }
@@ -190,6 +197,7 @@ final class AppModel: ObservableObject {
             _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
             try Schedules.startBedtime(state)
             Schedules.startGates(state)
+            DailyTime.sync(state)
             lastError = nil
         } catch {
             let ns = error as NSError
@@ -227,6 +235,19 @@ final class AppModel: ObservableObject {
         if (apps.onDevice?["always"] ?? AppCounts()) != Self.counts(Shields.loadAlways()) {
             reportDeviceApps()
         }
+    }
+
+    /// Tell the server how much standard screen time this device has used today, for the parent app.
+    /// Sent when the count has changed since the last report.
+    func reportUsage() async {
+        guard role == .kid, DailyTime.counting(state) else { return }
+        let date = FamilyState.dateString(.now), used = state.usedToday()
+        let key = "\(date)|\(used)"
+        guard AppGroup.defaults.string(forKey: "usageReported") != key else { return }
+        do {
+            let _: OK = try await API.shared.send("POST", "/api/kid/usage", ["date": date, "minutes": used])
+            AppGroup.defaults.set(key, forKey: "usageReported")
+        } catch {}
     }
 
     // MARK: Health check (kid device)
@@ -467,6 +488,16 @@ final class AppModel: ObservableObject {
     /// never-lock list (for medical apps like Loop and Dexcom).
     func setNeverLockCheck(kidId: String, on: Bool) async {
         await parentCall("PATCH", "/api/kids/\(kidId)", ["neverLockCheck": on])
+    }
+
+    /// Standard screen time a day once chores are done (0 = no daily limit).
+    func setDailyMinutes(kidId: String, _ minutes: Int) async {
+        await parentCall("PATCH", "/api/kids/\(kidId)", ["dailyMinutes": minutes])
+    }
+
+    /// Add minutes to a kid's screen time today.
+    func addScreenTime(kidId: String, minutes: Int) async {
+        await parentCall("POST", "/api/kids/\(kidId)/time", ["minutes": minutes])
     }
 
     func setPenalties(kidId: String, late: Int?, missed: Int?) async {

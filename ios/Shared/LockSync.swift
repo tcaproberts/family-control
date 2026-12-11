@@ -26,6 +26,12 @@ struct ServerLock {
         var fallback: [FallbackGate]? = nil
     }
 
+    /// Standard screen time (DailyTime).
+    struct Time {
+        var daily: Int          // minutes a day once chores are done; 0 = no limit
+        var allowance: Int?     // today's minutes with bonuses and penalties; nil = no limit
+    }
+
     var date: String
     var approved: Bool
     var pauseIndefinite: Bool
@@ -36,6 +42,7 @@ struct ServerLock {
     var bedtime: Bedtime?        // nil = not included, leave as is
     var reminders: [String]?     // nil = not included, leave as is
     var routine: Routine?        // nil = not included, leave as is
+    var time: Time? = nil        // nil = not included (older server), leave as is
 }
 
 /// The `fc` object in a push payload (see server/src/index.ts, lockSnapshot). Times are Unix seconds.
@@ -65,6 +72,10 @@ struct PushLock: Codable {
         var windows: [Window]?
         var partial: Bool?
     }
+    struct Time: Codable {
+        var d: Int       // daily minutes, 0 = no limit
+        var a: Int?      // today's allowance, nil = no limit
+    }
 
     var v: Int?
     var ts: Double?          // server clock, milliseconds: newer state wins
@@ -75,6 +86,7 @@ struct PushLock: Codable {
     var bed: Bed?
     var reminders: [String]?
     var routine: Routine?
+    var time: Time?
 
     var serverLock: ServerLock {
         ServerLock(
@@ -102,7 +114,8 @@ struct PushLock: Codable {
                                           end: Date(timeIntervalSince1970: w.e))
                     },
                     partial: r.partial == true)
-            })
+            },
+            time: time.map { ServerLock.Time(daily: $0.d, allowance: $0.a) })
     }
 }
 
@@ -192,6 +205,14 @@ enum LockSync {
                 s.fallbackWeek = week
                 if authorized && schedules { Schedules.startGates(s) }
             }
+        }
+
+        // Standard screen time: the daily minutes and today's allowance. The device counts the minutes.
+        if let t = lock.time {
+            s.dailyMinutes = t.daily
+            s.timeAllowance = t.allowance
+            s.timeDate = lock.date
+            if authorized && schedules { DailyTime.sync(s) }
         }
     }
 

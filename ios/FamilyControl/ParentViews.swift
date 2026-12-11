@@ -133,11 +133,15 @@ struct KidRow: View {
                 return ("Locks at \(at.formatted(date: .omitted, time: .shortened))", .orange)
             }
             if view.dayPass?.active == true { return ("Day Pass", .purple) }
+            // Today's screen time used up, as the kid's iPhone or iPad last reported.
+            let timeUp = view.screenTime?.minutesLeft == 0
             if let r = view.routine, r.on {
-                guard let g = r.gates.first(where: { $0.slot == r.current }) else { return ("Unlocked", .green) }
+                guard let g = r.gates.first(where: { $0.slot == r.current }) else {
+                    return timeUp ? ("Screen time up", .gray) : ("Unlocked", .green)
+                }
                 return g.status == "pending" ? ("Waiting for you", .blue) : ("\(g.title) chores due", .red)
             }
-            if view.approved { return ("Unlocked", .green) }
+            if view.approved { return timeUp ? ("Screen time up", .gray) : ("Unlocked", .green) }
             if view.submission?.status == "pending" { return ("Waiting for you", .blue) }
             if view.submission?.status == "sent_back" { return ("Sent back", .orange) }
             return ("Chores due", .red)
@@ -390,10 +394,12 @@ struct KidDetailView: View {
                     } else {
                         DayPassMenu(title: "Day Pass for \(v.kid.name)", kidId: v.id)
                     }
-                    if let bonus = v.bonusMinutes, bonus > 0 {
+                    if v.screenTime == nil, let bonus = v.bonusMinutes, bonus > 0 {
                         Label("\(bonus) bonus minutes today", systemImage: "star.fill").foregroundStyle(.yellow)
                     }
                 }
+
+                KidScreenTimeSection(view: v)
 
                 ParentRoutineSection(view: v)
 
@@ -543,6 +549,54 @@ struct KidDetailView: View {
 }
 
 // MARK: - Apps that lock, set from the parent phone
+
+/// Standard screen time: how long the apps that lock stay open each day once chores are done.
+struct KidScreenTimeSection: View {
+    @EnvironmentObject var model: AppModel
+    let view: KidView
+
+    private static let choices = [0, 30, 45, 60, 90, 120, 180, 240]
+
+    var body: some View {
+        if let t = view.screenTime {
+            Section {
+                Picker("Each day", selection: Binding(
+                    get: { t.dailyMinutes },
+                    set: { m in Task { await model.setDailyMinutes(kidId: view.id, m) } })) {
+                    ForEach(Self.choices.contains(t.dailyMinutes) ? Self.choices : (Self.choices + [t.dailyMinutes]).sorted(),
+                            id: \.self) { m in
+                        Text(m == 0 ? "No limit" : "\(m) min").tag(m)
+                    }
+                }
+                if let allowance = t.allowance {
+                    LabeledContent("Today", value: "\(allowance) min")
+                    if t.bonusMinutes > 0 {
+                        LabeledContent("Bonus and added time", value: "+\(t.bonusMinutes) min")
+                    }
+                    if t.penaltyMinutes > 0 {
+                        LabeledContent("Late or missed chores", value: "−\(t.penaltyMinutes) min")
+                    }
+                    LabeledContent("Used", value: used(t))
+                    Button("Add 15 minutes today") { Task { await model.addScreenTime(kidId: view.id, minutes: 15) } }
+                }
+            } header: {
+                Text("Screen time")
+            } footer: {
+                if view.apps?.lockMode == .allowOnlyChosen {
+                    Text("\(view.kid.name)'s iPhone or iPad is set to “Allow only chosen”, which can't count screen time, so there's no daily limit there.")
+                } else {
+                    Text("Once chores are done, the apps that lock stay open this long each day, counted on \(view.kid.name)'s iPhone or iPad. Then they lock until morning. Always-allowed apps like Loop and Dexcom are never counted or locked. A Day Pass lifts the limit. Windows PCs aren't counted.")
+                }
+            }
+        }
+    }
+
+    private func used(_ t: ScreenTimeDTO) -> String {
+        guard let u = t.usedMinutes else { return "Nothing reported yet" }
+        guard let at = t.usedAt.flatMap(ISO.parse) else { return "\(u) min" }
+        return "\(u) min at \(at.formatted(date: .omitted, time: .shortened))"
+    }
+}
 
 struct KidAppsSection: View {
     @EnvironmentObject var model: AppModel

@@ -163,8 +163,11 @@ jobs:
         if: always()
         run: rm -rf "$RUNNER_TEMP/keys"
 
-  # After a TestFlight upload, wait for Apple to process the build and add it to the
-  # internal "Family" group (no review needed). Runs on Linux to save macOS minutes.
+  # After a TestFlight upload, wait for Apple to process the build and add it to the beta groups.
+  # "Family" is internal and gets every build automatically. "Kids" is external (the kids' own
+  # Apple IDs, which can't be internal testers), so each build is added to it and sent to Beta App
+  # Review. Without Kids here, the kids' phones stopped at build 42, the last one added by hand.
+  # Runs on Linux to save macOS minutes.
   testflight-group:
     needs: build
     if: github.event_name == 'push' || inputs.target == 'testflight'
@@ -181,5 +184,5 @@ jobs:
         run: |
           printf '%s\n' "$ASC_KEY_P8" > "$RUNNER_TEMP/AuthKey.p8"
           ASC_KEY_PATH="$RUNNER_TEMP/AuthKey.p8" python3 ios/scripts/testflight_groups.py \
-            --build "${{ github.run_number }}" --groups Family
+            --build "${{ github.run_number }}" --groups Family,Kids
           rm -f "$RUNNER_TEMP/AuthKey.p8"

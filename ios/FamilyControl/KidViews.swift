@@ -41,8 +41,17 @@ struct KidHomeView: View {
                               systemImage: "wifi.slash")
                             .foregroundStyle(.secondary)
                     }
-                    if let bonus = model.kidState?.bonusMinutes, bonus > 0 {
-                        Label("+\(bonus) bonus minutes for a great attitude!", systemImage: "star.fill")
+                    if DailyTime.counting(model.state), let left = model.state.minutesLeft(),
+                       let allowance = model.state.allowanceToday() {
+                        HStack {
+                            Label("Screen time left today", systemImage: "hourglass")
+                            Spacer()
+                            Text("\(left) of \(allowance) min").monospacedDigit().bold()
+                        }
+                        .foregroundStyle(left == 0 ? .secondary : .primary)
+                    }
+                    if let bonus = model.kidState?.screenTime?.bonusMinutes ?? model.kidState?.bonusMinutes, bonus > 0 {
+                        Label("+\(bonus) bonus minutes today!", systemImage: "star.fill")
                             .foregroundStyle(.yellow)
                     }
                 }

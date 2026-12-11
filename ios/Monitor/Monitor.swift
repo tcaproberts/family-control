@@ -56,6 +56,24 @@ class Monitor: DeviceActivityMonitor {
         Shields.apply(StateStore.load(), now: .now.addingTimeInterval(30))
     }
 
+    /// Standard screen time: another few minutes of the apps that lock have been used today.
+    override func eventDidReachThreshold(_ event: DeviceActivityEvent.Name, activity: DeviceActivityName) {
+        super.eventDidReachThreshold(event, activity: activity)
+        guard activity == .dailyTime, let m = DailyTime.minutes(of: event) else { return }
+        var state = StateStore.load()
+        let before = state.minutesLeft()
+        state.noteUsed(DailyTime.base() + m)
+        StateStore.save(state)
+        if let before, let left = state.minutesLeft(), !state.dayPassActive(), state.lockReason() != .bedtime {
+            if left == 0 && before > 0 {
+                notify(title: "Screen time is up", body: "That's your screen time for today. Your apps lock until tomorrow.")
+            } else if left > 0 && left <= DailyTime.step && before > DailyTime.step {
+                notify(title: "\(left) minutes of screen time left", body: "Save your game and start wrapping up.")
+            }
+        }
+        Shields.apply(state)
+    }
+
     /// 1 minute before a Lock In countdown ends.
     override func intervalWillStartWarning(for activity: DeviceActivityName) {
         super.intervalWillStartWarning(for: activity)

@@ -227,6 +227,7 @@ struct StatusBanner: View {
             case .paused: return ("Paused for family time", "pause.circle.fill", .orange)
             case .routine: return (pendingText ?? "\(gateTitle ?? "Routine") chores first", pendingText == nil ? "checklist" : "hourglass", pendingText == nil ? .red : .blue)
             case .choresDue: return (pendingText ?? "Chores first", pendingText == nil ? "lock.fill" : "hourglass", pendingText == nil ? .red : .blue)
+            case .timeUp: return ("Screen time is up for today", "hourglass", .gray)
             }
         }()
         Label(text, systemImage: symbol)

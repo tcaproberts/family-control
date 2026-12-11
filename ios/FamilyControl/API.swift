@@ -306,6 +306,7 @@ struct KidView: Codable, Hashable, Identifiable {
     let pause: PauseDTO
     var dayPass: DayPassDTO?
     var bonusMinutes: Int?
+    var screenTime: ScreenTimeDTO?
     var apps: AppsDTO?
     var routineChores: [ChoreDTO]?
     var routines: [RoutineConfigDTO]?
@@ -324,6 +325,18 @@ struct KidView: Codable, Hashable, Identifiable {
         s.weekendBedtimeEnd = kid.weekendBedtimeEnd.flatMap(FamilyState.components)
         return s.isBedtime(now: now)
     }
+}
+
+/// Standard screen time for one kid today (server/src/index.ts, screenTimeOut).
+struct ScreenTimeDTO: Codable, Hashable {
+    var dailyMinutes: Int       // 0 = no daily limit
+    var bonusMinutes: Int       // approval bonuses and minutes a parent added today
+    var penaltyMinutes: Int     // late or missed chores today
+    var allowance: Int?         // today's minutes; nil = no limit
+    var usedMinutes: Int?       // as the kid's iPhone or iPad last reported
+    var usedAt: String?
+
+    var minutesLeft: Int? { allowance.map { max(0, $0 - (usedMinutes ?? 0)) } }
 }
 
 struct Settings: Codable, Hashable {
@@ -347,6 +360,7 @@ struct KidStateResponse: Codable {
     let pause: PauseDTO
     var dayPass: DayPassDTO?
     var bonusMinutes: Int?
+    var screenTime: ScreenTimeDTO?
     var apps: AppsDTO?
     var routine: RoutineViewDTO?
     let settings: Settings

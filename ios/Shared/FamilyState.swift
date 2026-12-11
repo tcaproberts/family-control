@@ -6,10 +6,13 @@ enum AppGroup {
     static var defaults: UserDefaults { UserDefaults(suiteName: id) ?? .standard }
 }
 
-/// Why the device is locked. Precedence: bedtime > paused > routine gate > chores due.
-/// A Day Pass removes routine gates and "chores due", and also bedtime when the parent chose "skip bedtime tonight".
+/// Why the device is locked. Precedence: bedtime > paused > routine gate > chores due > time up.
+/// A Day Pass removes routine gates, "chores due", and "time up", and also bedtime when the parent
+/// chose "skip bedtime tonight".
 enum LockReason: String, Codable {
     case bedtime, paused, routine, choresDue
+    /// Today's standard screen time is used up (DailyTime).
+    case timeUp
 }
 
 /// One scheduled routine gate (Morning, After school, Evening): screens lock from start to end
@@ -72,6 +75,12 @@ struct FamilyState: Codable, Equatable {
     var gateWindows: [GateWindow]?             // gates still to clear, today and the coming week
     var gateHorizon: String?                   // YYYY-MM-DD: the last day gateWindows covers
     var fallbackWeek: [FallbackGate]?          // repeated past gateHorizon when the server can't be reached
+    // Standard screen time (DailyTime).
+    var dailyMinutes: Int?                     // a day's minutes once chores are done; nil or 0 = no limit
+    var timeAllowance: Int?                    // today's minutes from the server, with bonuses and penalties
+    var timeDate: String?                      // YYYY-MM-DD timeAllowance is for
+    var usedMinutes: Int?                      // minutes of the apps that lock used on usedDate
+    var usedDate: String?
 
     // The kid's checklist for today (local until sent).
     var date = ""
@@ -84,10 +93,37 @@ struct FamilyState: Codable, Equatable {
         if inBedtime && !(pass && dayPassSkipsBedtime == true) { return .bedtime }
         if pauseStarted(now: now) { return .paused }
         if routinesOn == true {
-            return !pass && currentGate(now: now) != nil ? .routine : nil
+            if !pass && currentGate(now: now) != nil { return .routine }
+        } else if !approved && !pass {
+            return .choresDue
         }
-        if !approved && !pass { return .choresDue }
+        if !pass && timeUp(now: now) { return .timeUp }
         return nil
+    }
+
+    // MARK: Standard screen time
+
+    /// Today's screen time in minutes, or nil when there's no daily limit. Before the server is heard
+    /// from on a new day, the plain daily minutes. "Allow only chosen" mode can't be counted, so it
+    /// has no limit.
+    func allowanceToday(now: Date = .now) -> Int? {
+        guard let daily = dailyMinutes, daily > 0, Shields.mode == .blockChosen else { return nil }
+        if timeDate == Self.dateString(now), let a = timeAllowance { return max(0, a) }
+        return daily
+    }
+
+    func usedToday(now: Date = .now) -> Int { usedDate == Self.dateString(now) ? (usedMinutes ?? 0) : 0 }
+
+    /// Minutes left today, or nil when there's no daily limit.
+    func minutesLeft(now: Date = .now) -> Int? { allowanceToday(now: now).map { max(0, $0 - usedToday(now: now)) } }
+
+    func timeUp(now: Date = .now) -> Bool { minutesLeft(now: now) == 0 }
+
+    /// The Monitor heard that `minutes` of the apps that lock have been used today.
+    mutating func noteUsed(_ minutes: Int, now: Date = .now) {
+        let today = Self.dateString(now)
+        usedMinutes = max(usedDate == today ? (usedMinutes ?? 0) : 0, minutes)
+        usedDate = today
     }
 
     /// The routine gate open right now, if its chores aren't done yet.
