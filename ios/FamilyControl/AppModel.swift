@@ -479,6 +479,52 @@ final class AppModel: ObservableObject {
         await parentCall("POST", "/api/shared-chores/\(c.id)/swap", ["kidId": kidId ?? NSNull()])
     }
 
+    /// The chore chart's Save: every change in one call, so each kid gets one "Chores updated" push.
+    /// add: kidId, title, slot, approval, carry, dayTypes. remove: chore ids. rows: the chart's rows.
+    /// Returns true when everything saved. A server without the chart endpoint (not deployed yet) gets
+    /// the same changes one call at a time; the chart's rows then aren't kept.
+    func saveChoreChart(add: [[String: Any]], remove: [String], shared: [SharedRotation], rows: [ChoreRowDTO]) async -> Bool {
+        busy = true
+        defer { busy = false }
+        let body: [String: Any] = [
+            "add": add, "remove": remove,
+            "shared": shared.map { ["id": $0.id, "kidIds": $0.kidIds] },
+            "rows": rows.map { ["title": $0.title, "slot": $0.slot] },
+        ]
+        var ok = true
+        do {
+            let _: OK = try await API.shared.send("POST", "/api/chore-chart", body)
+            lastError = nil
+        } catch let e as APIError where e.status == 404 {
+            do {
+                for id in remove { let _: OK = try await API.shared.send("DELETE", "/api/chores/\(id)") }
+                for a in add {
+                    guard let kidId = a["kidId"] as? String else { continue }
+                    var b = a
+                    b["kidId"] = nil
+                    let _: OK = try await API.shared.send("POST", "/api/kids/\(kidId)/chores", b)
+                }
+                for r in shared {
+                    let _: OK = try await API.shared.send("PATCH", "/api/shared-chores/\(r.id)", ["kidIds": r.kidIds])
+                }
+                lastError = nil
+            } catch {
+                lastError = error.localizedDescription
+                ok = false
+            }
+        } catch {
+            lastError = error.localizedDescription
+            ok = false
+        }
+        await refresh()
+        return ok
+    }
+
+    /// Keeps the chore chart's rows on the server, quietly (no pushes, no error shown; older servers ignore it).
+    func keepChoreRows(_ rows: [ChoreRowDTO]) async {
+        let _: OK? = try? await API.shared.send("POST", "/api/chore-chart", ["rows": rows.map { ["title": $0.title, "slot": $0.slot] }])
+    }
+
     /// dayType nil = automatic (calendar, weekend, or school day).
     func setDayType(_ dayType: String?) async {
         await parentCall("PUT", "/api/day-type", ["dayType": dayType ?? NSNull()])

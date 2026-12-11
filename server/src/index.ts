@@ -106,6 +106,22 @@ interface Settings {
   noSchoolIcsUrl: string | null;   // a calendar of no-school days (all-day events)
   penaltyLateMinutes: number;      // a carried chore, done at a later gate
   penaltyMissedMinutes: number;    // a chore never done
+  // Chore chart: every row the parent keeps on the grid, so a chore nobody has still shows (and stands out).
+  choreRows: ChoreChartRow[];
+}
+
+interface ChoreChartRow { title: string; slot: R.Slot }
+
+/** Chore chart rows: unique by slot and title (case-insensitive), routine slots only. */
+function choreRowsIn(v: unknown, max = 150): ChoreChartRow[] {
+  if (!Array.isArray(v)) return [];
+  const out: ChoreChartRow[] = [];
+  for (const x of v) {
+    if (!isObj(x) || !R.isSlot(x.slot)) continue;
+    const title = str(x.title, 80);
+    if (title && !out.some((o) => o.slot === x.slot && o.title.toLowerCase() === title.toLowerCase())) out.push({ title, slot: x.slot });
+  }
+  return out.slice(0, max);
 }
 
 /** Chore names a parent keeps in Settings to pick from when adding a chore. */
@@ -129,7 +145,8 @@ async function readSettings(env: Env): Promise<Settings> {
   return { photoProof: m.photoProof === true, aiMode, aiWaitMinutes: Number.isFinite(wait) ? wait : 15,
     standardChores: choreList(m.standardChores), hiddenChores: choreList(m.hiddenChores, 100),
     noSchoolIcsUrl: typeof m.noSchoolIcsUrl === "string" && m.noSchoolIcsUrl ? m.noSchoolIcsUrl : null,
-    penaltyLateMinutes: mins(m.penaltyLateMinutes, 15), penaltyMissedMinutes: mins(m.penaltyMissedMinutes, 30) };
+    penaltyLateMinutes: mins(m.penaltyLateMinutes, 15), penaltyMissedMinutes: mins(m.penaltyMissedMinutes, 30),
+    choreRows: choreRowsIn(m.choreRows) };
 }
 
 /** Everything the routine engine needs, read once per request (today through a week ahead). */
@@ -602,6 +619,75 @@ async function sharedIn(env: Env, b: Json, create: boolean) {
   };
 }
 
+/**
+ * The chore chart's Save. Body (every part optional):
+ *   add:    [{ kidId, title, slot, approval?, carry?, dayTypes? }]  a routine chore for that kid (skipped if they have it)
+ *   remove: [choreId]                                             routine chores to take off (daily-list chores are left alone)
+ *   shared: [{ id, kidIds }]                                      who a shared chore rotates between (at least one kid)
+ *   rows:   [{ title, slot }]                                     the chart's rows, kept so a chore nobody has still shows
+ * Everything is checked first, then written in one batch.
+ */
+async function choreChart(env: Env, ctx: ExecutionContext, b: Json): Promise<Response> {
+  const kidIds = new Set((await env.DB.prepare("SELECT id FROM kids").all<{ id: string }>()).results.map((k) => k.id));
+  const stmts: D1PreparedStatement[] = [];
+  const touched = new Set<string>();
+
+  const adds = Array.isArray(b.add) ? b.add : [];
+  const removes = Array.isArray(b.remove) ? b.remove.filter((x): x is string => typeof x === "string") : [];
+  const shared = Array.isArray(b.shared) ? b.shared : [];
+  if (adds.length + removes.length + shared.length > 500) return fail(400, "Too many changes at once.");
+
+  const existing = (await env.DB.prepare("SELECT id, kid_id, title, slot FROM chores WHERE active = 1 AND slot IS NOT NULL")
+    .all<{ id: string; kid_id: string; title: string; slot: string }>()).results;
+  const has = new Set(existing.map((c) => `${c.kid_id}|${c.slot}|${c.title.toLowerCase()}`));
+  const byId = new Map(existing.map((c) => [c.id, c]));
+
+  for (const id of removes) {
+    const c = byId.get(id);
+    if (!c) continue;   // already gone, or a daily-list chore
+    stmts.push(env.DB.prepare("UPDATE chores SET active = 0 WHERE id = ?").bind(id));
+    has.delete(`${c.kid_id}|${c.slot}|${c.title.toLowerCase()}`);
+    touched.add(c.kid_id);
+  }
+
+  const now = nowIso();
+  for (const a of adds) {
+    if (!isObj(a)) return fail(400, "Each added chore needs a kid, a title, and a routine.");
+    const title = str(a.title, 80);
+    const kidId = typeof a.kidId === "string" ? a.kidId : "";
+    if (!title || !kidIds.has(kidId) || !R.isSlot(a.slot)) return fail(400, "Each added chore needs a kid, a title, and a routine.");
+    const key = `${kidId}|${a.slot}|${title.toLowerCase()}`;
+    if (has.has(key)) continue;
+    has.add(key);
+    const approval = R.isApproval(a.approval) ? a.approval : "self";
+    const dayTypes = R.dayTypesIn(a.dayTypes) ?? [...R.DAY_TYPES];
+    stmts.push(env.DB.prepare("INSERT INTO chores (id, kid_id, title, needs_photo, sort, created_at, slot, day_types, approval, carry) " +
+      "VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(sort), 0) + 1 FROM chores WHERE kid_id = ?), ?, ?, ?, ?, ?)")
+      .bind(randomId(9), kidId, title, approval === "photo" ? 1 : 0, kidId, now, a.slot, JSON.stringify(dayTypes), approval, a.carry === false ? 0 : 1));
+    touched.add(kidId);
+  }
+
+  for (const s of shared) {
+    if (!isObj(s) || typeof s.id !== "string" || !Array.isArray(s.kidIds)) return fail(400, "A shared chore change needs its id and kids.");
+    const row = await env.DB.prepare("SELECT kid_ids FROM shared_chores WHERE id = ? AND active = 1").bind(s.id).first<{ kid_ids: string }>();
+    if (!row) continue;
+    const ids = [...new Set(s.kidIds.filter((x): x is string => typeof x === "string" && kidIds.has(x)))];
+    if (!ids.length) return fail(400, "A shared chore needs at least one kid in its rotation.");
+    stmts.push(env.DB.prepare("UPDATE shared_chores SET kid_ids = ? WHERE id = ?").bind(JSON.stringify(ids), s.id));
+    for (const id of [...(JSON.parse(row.kid_ids || "[]") as string[]), ...ids]) touched.add(id);
+  }
+
+  if (Array.isArray(b.rows)) {
+    stmts.push(env.DB.prepare("INSERT INTO settings (k, v) VALUES ('choreRows', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v")
+      .bind(JSON.stringify(choreRowsIn(b.rows))));
+  }
+
+  if (stmts.length) await env.DB.batch(stmts);
+  // Kids in a changed rotation (before or after) all refresh: the chore can move between any of them.
+  ctx.waitUntil(Promise.all([...touched].filter((id) => kidIds.has(id)).map((id) => notifyKid(env, id, "Chores updated", "Your chore chart changed."))));
+  return json(await familyView(env));
+}
+
 async function makeCode(env: Env, role: Role, name: string, kidId: string | null) {
   const code = pairCode();
   const expiresAt = new Date(Date.now() + PAIR_CODE_MINUTES * 60_000).toISOString();
@@ -827,6 +913,9 @@ async function parentRoutes(req: Request, env: Env, ctx: ExecutionContext, dev: 
     if (!url) return fail(400, "Add a no-school calendar link in Settings first.");
     try { return json({ dates: await R.syncNoSchool(env, url) }); } catch (e) { return fail(502, `The calendar didn't load: ${(e as Error).message}`); }
   }
+
+  // Chore chart: many assignment changes saved at once, with one "Chores updated" push per kid touched.
+  if (path === "/api/chore-chart" && m === "POST") return choreChart(env, ctx, await body(req));
 
   // Shared chores that rotate weekly between kids.
   if (path === "/api/shared-chores" && m === "POST") {
