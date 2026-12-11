@@ -256,6 +256,35 @@ struct Submission: Codable, Hashable, Identifiable {
     }
 }
 
+// MARK: Anytime chores (optional extras that earn screen time)
+
+/// A kid's "I did it" on an anytime chore.
+struct AnytimeDoneDTO: Codable, Hashable, Identifiable {
+    let id: String
+    let kidId: String
+    let choreId: String
+    let date: String
+    let title: String
+    let minutes: Int
+    let status: String          // pending | approved | sent_back
+    var note: String?
+    var decidedBy: String?
+}
+
+struct AnytimeChoreDTO: Codable, Hashable, Identifiable {
+    let id: String
+    var title: String
+    var minutes: Int            // screen time earned once a parent approves
+    var today: AnytimeDoneDTO?  // the latest "I did it" today (nil = not done yet)
+}
+
+/// Optional chores that never count toward unlocking (nil from older servers).
+struct AnytimeDTO: Codable, Hashable {
+    var chores: [AnytimeChoreDTO]
+    var requests: [AnytimeDoneDTO]
+    var earnedMinutes: Int
+}
+
 struct PauseDTO: Codable, Hashable {
     let indefinite: Bool
     let until: String?
@@ -318,6 +347,7 @@ struct KidView: Codable, Hashable, Identifiable {
     var routines: [RoutineConfigDTO]?
     var routine: RoutineViewDTO?
     var penalties: PenaltiesDTO?
+    var anytime: AnytimeDTO?
     var id: String { kid.id }
 
     /// Whether the kid's device is in its bedtime lock now, worked out the way the device does it
@@ -338,6 +368,7 @@ struct KidView: Codable, Hashable, Identifiable {
 struct ScreenTimeDTO: Codable, Hashable {
     var dailyMinutes: Int       // 0 = no daily limit
     var bonusMinutes: Int       // approval bonuses (and time added by older apps) today, both pools
+    var earnedMinutes: Int?     // approved anytime chores today, both pools (nil from older servers)
     var penaltyMinutes: Int     // late or missed chores today, both pools
     var allowance: Int?         // today's minutes; nil = no limit
     var usedMinutes: Int?       // as the kid's iPhone last reported
@@ -400,6 +431,7 @@ struct KidStateResponse: Codable {
     var screenTime: ScreenTimeDTO?
     var apps: AppsDTO?
     var routine: RoutineViewDTO?
+    var anytime: AnytimeDTO?
     let settings: Settings
     var serverTime: String?    // newer than any push built before it (LockSync.noteServerTime)
 }

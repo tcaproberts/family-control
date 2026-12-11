@@ -571,6 +571,44 @@ final class AppModel: ObservableObject {
         await parentCall("POST", "/api/kids/\(kidId)/time", ["minutes": minutes, "pool": pool])
     }
 
+    // MARK: Anytime chores (optional; each earns its own minutes once a parent approves)
+
+    func addAnytime(kidId: String, title: String, minutes: Int) async {
+        await parentCall("POST", "/api/kids/\(kidId)/anytime", ["title": title, "minutes": minutes])
+    }
+
+    func setAnytimeMinutes(_ chore: AnytimeChoreDTO, _ minutes: Int) async {
+        await parentCall("PATCH", "/api/anytime/\(chore.id)", ["minutes": minutes])
+    }
+
+    func deleteAnytime(_ chore: AnytimeChoreDTO) async {
+        await parentCall("DELETE", "/api/anytime/\(chore.id)")
+    }
+
+    func decideAnytime(id: String, approve: Bool, note: String? = nil) async {
+        var b: [String: Any] = ["decision": approve ? "approve" : "send_back"]
+        if let note, !note.isEmpty { b["note"] = note }
+        await parentCall("POST", "/api/anytime-done/\(id)/decide", b)
+    }
+
+    /// Anytime chores waiting for a parent.
+    var pendingAnytime: [(KidView, AnytimeDoneDTO)] {
+        (family?.kids ?? []).flatMap { k in
+            (k.anytime?.requests ?? []).filter { $0.status == "pending" }.map { (k, $0) }
+        }
+    }
+
+    /// The kid's "I did it" on an anytime chore. It never affects unlocking.
+    func doAnytime(_ chore: AnytimeChoreDTO) async {
+        busy = true
+        defer { busy = false }
+        do {
+            let _: OK = try await API.shared.send("POST", "/api/kid/anytime", ["choreId": chore.id])
+            lastError = nil
+        } catch { lastError = error.localizedDescription }
+        await refresh()
+    }
+
     func setPenalties(kidId: String, late: Int?, missed: Int?) async {
         await parentCall("PATCH", "/api/kids/\(kidId)", ["penaltyLate": late ?? NSNull(), "penaltyMissed": missed ?? NSNull()])
     }

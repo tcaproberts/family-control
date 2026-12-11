@@ -71,6 +71,16 @@ allowance and the iPad's minutes, so each locks on its own count, offline too. i
 server when the Family Control app runs (opened, or woken by a push), so the PC can run a little over
 between reports; when a PC report uses up the pool, the iPads get a push and lock.
 
+## Anytime chores
+
+Optional extras a parent adds per kid on the kid's page ("Add anytime chores"), each worth its own
+minutes of screen time (5 to 60, 15 unless changed). They show on the kid's devices under "Anytime
+chores (optional)" but never count toward unlocking, a routine gate, or the daily request. The kid
+taps "I did it", the parents get a push with an Approve button, and once a parent approves, the
+chore's minutes go into today's earned time, which adds to both pools like a bonus. Each chore can
+be earned once a day; a sent-back one can be asked again. The minutes only matter once chores are
+done and a pool has a limit.
+
 ## Health check
 
 Silent unless something is red. Every 15 minutes the server (`server/src/health.ts`) checks:

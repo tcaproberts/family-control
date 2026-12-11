@@ -201,6 +201,11 @@ interface ChoreRow {
   slot: string | null; day_types: string; approval: string; carry: number;
   weekdays: string | null; ref_photo: string | null; show_ref: number;
 }
+interface AnytimeRow { id: string; kid_id: string; title: string; minutes: number; sort: number; created_at: string }
+interface AnytimeDoneRow {
+  id: string; kid_id: string; chore_id: string; date: string; title: string; minutes: number; status: string;
+  note: string | null; decided_by: string | null; decided_at: string | null; created_at: string;
+}
 interface SubRow {
   id: string; kid_id: string; date: string; items: string; status: string; note: string | null;
   decided_by: string | null; decided_at: string | null; ai_checked: number; ai_result: string | null; created_at: string;
@@ -227,6 +232,35 @@ const subOut = (s: SubRow) => ({
   decidedBy: s.decided_by, decidedAt: s.decided_at, ai: s.ai_result ? JSON.parse(s.ai_result) : null, createdAt: s.created_at,
   slot: s.slot,
 });
+
+/** One "I did it" on an anytime chore. */
+const anytimeDoneOut = (d: AnytimeDoneRow) => ({
+  id: d.id, kidId: d.kid_id, choreId: d.chore_id, date: d.date, title: d.title, minutes: d.minutes,
+  status: d.status, note: d.note, decidedBy: d.decided_by, decidedAt: d.decided_at, createdAt: d.created_at,
+});
+
+/**
+ * Anytime chores: optional extras, each worth its own minutes once a parent approves. They never count
+ * toward unlocking or a routine gate. `today` is the latest "I did it" on each chore today (null = not
+ * done yet); `requests` is every one today, newest first, including chores since taken off the list.
+ */
+function anytimeOut(chores: AnytimeRow[], done: AnytimeDoneRow[], earned: number) {
+  const latest = new Map<string, AnytimeDoneRow>();
+  for (const d of done) if (!latest.has(d.chore_id)) latest.set(d.chore_id, d);   // done is newest first
+  return {
+    chores: chores.map((c) => {
+      const d = latest.get(c.id);
+      return { id: c.id, title: c.title, minutes: c.minutes, today: d ? anytimeDoneOut(d) : null };
+    }),
+    requests: done.map(anytimeDoneOut),
+    earnedMinutes: earned,
+  };
+}
+
+const ANYTIME_MAX_MINUTES = 60;
+const ANYTIME_MAX_CHORES = 30;
+const anytimeMinutesIn = (x: unknown): number | undefined =>
+  typeof x === "number" && Number.isFinite(x) && x >= 1 && x <= ANYTIME_MAX_MINUTES ? Math.round(x) : undefined;
 
 const LOCK_MODES = ["blockChosen", "allowOnlyChosen"] as const;
 const SELECTION_MAX = 256_000; // an encoded FamilyActivitySelection; a few hundred bytes per app
@@ -285,13 +319,15 @@ const MAX_LOCK_IN_MINUTES = 240;
 async function kidView(env: Env, kidId: string, w?: R.World) {
   const date = today(env);
   w ??= await world(env);
-  const [k, chores, day, sub, use] = await env.DB.batch([
+  const [k, chores, day, sub, use, anyChores, anyDone] = await env.DB.batch([
     env.DB.prepare("SELECT * FROM kids WHERE id = ?").bind(kidId),
     env.DB.prepare("SELECT * FROM chores WHERE kid_id = ? AND active = 1 ORDER BY sort, created_at").bind(kidId),
-    env.DB.prepare("SELECT approved, decided_by, bonus_minutes, penalty_minutes, used_minutes, used_at, phone_extra, screens_extra FROM days WHERE kid_id = ? AND date = ?").bind(kidId, date),
+    env.DB.prepare("SELECT approved, decided_by, bonus_minutes, penalty_minutes, used_minutes, used_at, phone_extra, screens_extra, earned_minutes FROM days WHERE kid_id = ? AND date = ?").bind(kidId, date),
     // The old daily request. Routine requests show inside `routine`.
     env.DB.prepare("SELECT * FROM submissions WHERE kid_id = ? AND date = ? AND slot IS NULL ORDER BY created_at DESC LIMIT 1").bind(kidId, date),
     env.DB.prepare("SELECT kind, minutes, at FROM device_usage WHERE kid_id = ? AND date = ?").bind(kidId, date),
+    env.DB.prepare("SELECT * FROM anytime_chores WHERE kid_id = ? AND active = 1 ORDER BY sort, created_at").bind(kidId),
+    env.DB.prepare("SELECT * FROM anytime_done WHERE kid_id = ? AND date = ? ORDER BY created_at DESC").bind(kidId, date),
   ]);
   const kid = k.results[0] as KidRow | undefined;
   if (!kid) return null;
@@ -321,12 +357,14 @@ async function kidView(env: Env, kidId: string, w?: R.World) {
     bonusMinutes: d?.bonus_minutes ?? 0,
     screenTime: screenTimeOut(kid, d, use.results as unknown as UsageRow[]),
     apps: appsOut(kid),
+    anytime: anytimeOut(anyChores.results as AnytimeRow[], anyDone.results as AnytimeDoneRow[], d?.earned_minutes ?? 0),
   };
 }
 
 interface DayRow {
   approved: number; decided_by: string | null; bonus_minutes: number; penalty_minutes: number;
   used_minutes: number | null; used_at: string | null; phone_extra: number; screens_extra: number;
+  earned_minutes?: number;
 }
 
 /**
@@ -338,7 +376,7 @@ interface DayRow {
 function screenTimeOut(kid: KidRow, d: DayRow | undefined, usage: UsageRow[]) {
   return pools({
     phoneDaily: kid.daily_minutes, screensDaily: kid.screens_minutes,
-    bonus: d?.bonus_minutes ?? 0, penalty: d?.penalty_minutes ?? 0,
+    bonus: d?.bonus_minutes ?? 0, earned: d?.earned_minutes ?? 0, penalty: d?.penalty_minutes ?? 0,
     phoneExtra: d?.phone_extra ?? 0, screensExtra: d?.screens_extra ?? 0,
     usage, legacyUsed: d?.used_minutes ?? null, legacyUsedAt: d?.used_at ?? null,
   });
@@ -491,6 +529,24 @@ async function decide(env: Env, sub: SubRow, approve: boolean, by: string, note:
     await notifyParents(env, `AI ${approve ? "approved" : "sent back"} ${kid?.name ?? "a kid"}'s chores`,
       note || "Tap to see the photos.", { submissionId: sub.id });
   }
+}
+
+/**
+ * A parent's answer to an anytime chore. Approve adds its minutes to today's earned time (both pools)
+ * on the day the kid asked; send back lets the kid ask again today. Either way the kid hears.
+ */
+async function decideAnytime(env: Env, d: AnytimeDoneRow, approve: boolean, by: string, note: string | null) {
+  const at = nowIso();
+  await env.DB.batch([
+    env.DB.prepare("UPDATE anytime_done SET status = ?, note = ?, decided_by = ?, decided_at = ? WHERE id = ?")
+      .bind(approve ? "approved" : "sent_back", note, by, at, d.id),
+    ...(approve ? [env.DB.prepare(
+      "INSERT INTO days (kid_id, date, approved, earned_minutes) VALUES (?, ?, 0, ?) " +
+      "ON CONFLICT(kid_id, date) DO UPDATE SET earned_minutes = earned_minutes + excluded.earned_minutes").bind(d.kid_id, d.date, d.minutes)] : []),
+  ]);
+  await notifyKid(env, d.kid_id,
+    approve ? `+${d.minutes} minutes earned!` : `${d.title}: sent back`,
+    approve ? `${by} approved "${d.title}".` : (note || `${by} sent "${d.title}" back. Take another look.`));
 }
 
 /** Which AI reviews photos: Claude when its key is set, else Gemini while its key is still there. */
@@ -907,6 +963,27 @@ async function kidRoutes(req: Request, env: Env, ctx: ExecutionContext, dev: Dev
       }
     }
     return json({ ok: true, pool: poolOf(kind) });
+  }
+
+  // An anytime chore done: { choreId }. Never needed to unlock; a parent approves it for its minutes.
+  // Once a day per chore, unless a parent sent it back.
+  if (path === "/api/kid/anytime" && m === "POST") {
+    const b = await body(req);
+    const choreId = str(b.choreId, 40);
+    const c = await env.DB.prepare("SELECT * FROM anytime_chores WHERE id = ? AND kid_id = ? AND active = 1").bind(choreId, kidId).first<AnytimeRow>();
+    if (!c) return fail(404, "That chore isn't on your list anymore.");
+    const date = today(env);
+    const last = await env.DB.prepare("SELECT status FROM anytime_done WHERE kid_id = ? AND chore_id = ? AND date = ? ORDER BY created_at DESC LIMIT 1")
+      .bind(kidId, c.id, date).first<{ status: string }>();
+    if (last?.status === "pending") return fail(409, `"${c.title}" is already waiting for a parent.`);
+    if (last?.status === "approved") return fail(409, `You already earned time for "${c.title}" today.`);
+    const id = randomId();
+    await env.DB.prepare("INSERT INTO anytime_done (id, kid_id, chore_id, date, title, minutes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .bind(id, kidId, c.id, date, c.title, c.minutes, nowIso()).run();
+    const kid = await env.DB.prepare("SELECT name FROM kids WHERE id = ?").bind(kidId).first<{ name: string }>();
+    ctx.waitUntil(notifyParents(env, `${kid?.name ?? "A kid"} did an extra chore`,
+      `${c.title}, for ${c.minutes} minutes of screen time. Tap to approve.`, { anytimeId: id }, "ANYTIME"));
+    return kidStateOut(env, kidId);
   }
 
   if (path === "/api/kid/photo" && m === "POST") {
@@ -1396,6 +1473,68 @@ async function parentRoutes(req: Request, env: Env, ctx: ExecutionContext, dev: 
       if (typeof b.carry === "boolean") await env.DB.prepare("UPDATE chores SET carry = ? WHERE id = ?").bind(b.carry ? 1 : 0, mm[1]).run();
     }
     return json(await kidView(env, c.kid_id));
+  }
+
+  // Anytime chores (optional, each earns its own minutes): add one for a kid: { title, minutes }.
+  mm = path.match(/^\/api\/kids\/([A-Za-z0-9_-]+)\/anytime$/);
+  if (mm && m === "POST") {
+    const b = await body(req);
+    const kid = await env.DB.prepare("SELECT id FROM kids WHERE id = ?").bind(mm[1]).first();
+    if (!kid) return fail(404, "kid not found");
+    const title = str(b.title, 80);
+    if (!title) return fail(400, "title required");
+    const minutes = b.minutes === undefined ? 15 : anytimeMinutesIn(b.minutes);
+    if (minutes === undefined) return fail(400, `minutes must be 1 to ${ANYTIME_MAX_MINUTES}`);
+    const have = (await env.DB.prepare("SELECT title FROM anytime_chores WHERE kid_id = ? AND active = 1").bind(mm[1]).all<{ title: string }>()).results;
+    if (have.some((c) => c.title.toLowerCase() === title.toLowerCase())) return fail(409, `${title} is already an anytime chore.`);
+    if (have.length >= ANYTIME_MAX_CHORES) return fail(400, `Up to ${ANYTIME_MAX_CHORES} anytime chores per kid.`);
+    await env.DB.prepare("INSERT INTO anytime_chores (id, kid_id, title, minutes, sort, created_at) " +
+      "VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(sort), 0) + 1 FROM anytime_chores WHERE kid_id = ?), ?)")
+      .bind(randomId(9), mm[1], title, minutes, mm[1], nowIso()).run();
+    await rememberChores(env, [title]);
+    ctx.waitUntil(notifyKid(env, mm[1], "New anytime chore", `${title}: do it any time for ${minutes} extra minutes.`));
+    return json(await kidView(env, mm[1]));
+  }
+
+  // Change an anytime chore ({ title?, minutes? }) or take it off the list. A request already made
+  // keeps the minutes it was asked for.
+  mm = path.match(/^\/api\/anytime\/([A-Za-z0-9_-]+)$/);
+  if (mm && (m === "PATCH" || m === "DELETE")) {
+    const c = await env.DB.prepare("SELECT * FROM anytime_chores WHERE id = ? AND active = 1").bind(mm[1]).first<AnytimeRow>();
+    if (!c) return fail(404, "chore not found");
+    if (m === "DELETE") {
+      await env.DB.prepare("UPDATE anytime_chores SET active = 0 WHERE id = ?").bind(mm[1]).run();
+    } else {
+      const b = await body(req);
+      const title = str(b.title, 80);
+      if (title && title !== c.title) {
+        const clash = await env.DB.prepare("SELECT 1 FROM anytime_chores WHERE kid_id = ? AND active = 1 AND id != ? AND lower(title) = lower(?)")
+          .bind(c.kid_id, c.id, title).first();
+        if (clash) return fail(409, `${title} is already an anytime chore.`);
+        await env.DB.prepare("UPDATE anytime_chores SET title = ? WHERE id = ?").bind(title, c.id).run();
+        await rememberChores(env, [title]);
+      }
+      if (b.minutes !== undefined) {
+        const minutes = anytimeMinutesIn(b.minutes);
+        if (minutes === undefined) return fail(400, `minutes must be 1 to ${ANYTIME_MAX_MINUTES}`);
+        await env.DB.prepare("UPDATE anytime_chores SET minutes = ? WHERE id = ?").bind(minutes, c.id).run();
+      }
+    }
+    ctx.waitUntil(notifyKid(env, c.kid_id, "Anytime chores updated", "Your extra chores changed."));
+    return json(await kidView(env, c.kid_id));
+  }
+
+  // Approve or send back an anytime chore: { decision: approve | send_back, note? }.
+  mm = path.match(/^\/api\/anytime-done\/([A-Za-z0-9_-]+)\/decide$/);
+  if (mm && m === "POST") {
+    const b = await body(req);
+    const d = await env.DB.prepare("SELECT * FROM anytime_done WHERE id = ?").bind(mm[1]).first<AnytimeDoneRow>();
+    if (!d) return fail(404, "request not found");
+    if (d.status !== "pending") return fail(409, `Already ${d.status === "approved" ? "approved" : "sent back"} by ${d.decided_by}.`);
+    const approve = b.decision === "approve";
+    if (!approve && b.decision !== "send_back") return fail(400, "decision must be approve or send_back");
+    await decideAnytime(env, d, approve, dev.name, str(b.note, 300) || null);
+    return json(await kidView(env, d.kid_id));
   }
 
   mm = path.match(/^\/api\/submissions\/([A-Za-z0-9_-]+)\/decide$/);
