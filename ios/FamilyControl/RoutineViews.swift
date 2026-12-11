@@ -600,6 +600,18 @@ struct TodayRoutineSection: View {
                 } label: {
                     LabeledContent("Shared chores", value: r.shared.isEmpty ? "None" : "\(r.shared.count)")
                 }
+                NavigationLink {
+                    ChoreChartView()
+                } label: {
+                    let nobody = model.family.map { ChoreChart.build($0).chart.unassigned.count } ?? 0
+                    LabeledContent("Chore chart") {
+                        if nobody > 0 {
+                            Text("\(nobody) with nobody").foregroundStyle(.orange)
+                        } else {
+                            Text("Who does what")
+                        }
+                    }
+                }
             } header: {
                 Text("Routines")
             } footer: {

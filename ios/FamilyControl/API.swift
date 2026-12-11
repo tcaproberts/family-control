@@ -348,6 +348,13 @@ struct Settings: Codable, Hashable {
     var noSchoolIcsUrl: String? = nil     // calendar of no-school days for routines
     var penaltyLateMinutes: Int? = nil
     var penaltyMissedMinutes: Int? = nil
+    var choreRows: [ChoreRowDTO]? = nil   // chore chart rows kept even when no kid has them (nil from older servers)
+}
+
+/// One row the parent keeps on the chore chart.
+struct ChoreRowDTO: Codable, Hashable {
+    var title: String
+    var slot: String
 }
 
 struct KidStateResponse: Codable {
@@ -418,6 +425,7 @@ enum ISO {
 
 struct APIError: LocalizedError {
     let message: String
+    var status = 0             // HTTP status; 0 when the server wasn't reached
     var errorDescription: String? { message }
 }
 
@@ -471,7 +479,7 @@ final class API {
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(code) else {
             let msg = (try? JSONDecoder().decode([String: String].self, from: data))?["error"]
-            throw APIError(message: msg ?? "Server error (\(code)).")
+            throw APIError(message: msg ?? "Server error (\(code)).", status: code)
         }
         do {
             return try JSONDecoder().decode(T.self, from: data)
