@@ -480,15 +480,18 @@ final class AppModel: ObservableObject {
     }
 
     /// The chore chart's Save: every change in one call, so each kid gets one "Chores updated" push.
-    /// add: kidId, title, slot, approval, carry, dayTypes. remove: chore ids. rows: the chart's rows.
-    /// Returns true when everything saved. A server without the chart endpoint (not deployed yet) gets
-    /// the same changes one call at a time; the chart's rows then aren't kept.
-    func saveChoreChart(add: [[String: Any]], remove: [String], shared: [SharedRotation], rows: [ChoreRowDTO]) async -> Bool {
+    /// add: kidId, title, slot ("daily" = the daily list), approval, carry, dayTypes. update: id plus the
+    /// fields that change. remove: chore ids. reminders: each changed kid's whole bedtime reminder list.
+    /// Returns true when everything saved. A server without the chart endpoint gets the same changes one
+    /// call at a time; the chart's rows then aren't kept.
+    func saveChoreChart(add: [[String: Any]], update: [[String: Any]], remove: [String], shared: [SharedRotation],
+                        reminders: [(kidId: String, list: [String])], rows: [ChoreRowDTO]) async -> Bool {
         busy = true
         defer { busy = false }
         let body: [String: Any] = [
-            "add": add, "remove": remove,
+            "add": add, "update": update, "remove": remove,
             "shared": shared.map { ["id": $0.id, "kidIds": $0.kidIds] },
+            "reminders": reminders.map { ["kidId": $0.kidId, "list": $0.list] },
             "rows": rows.map { ["title": $0.title, "slot": $0.slot] },
         ]
         var ok = true
@@ -498,14 +501,27 @@ final class AppModel: ObservableObject {
         } catch let e as APIError where e.status == 404 {
             do {
                 for id in remove { let _: OK = try await API.shared.send("DELETE", "/api/chores/\(id)") }
+                for u in update {
+                    guard let id = u["id"] as? String else { continue }
+                    var b = u
+                    b["id"] = nil
+                    let _: OK = try await API.shared.send("PATCH", "/api/chores/\(id)", b)
+                }
                 for a in add {
                     guard let kidId = a["kidId"] as? String else { continue }
                     var b = a
                     b["kidId"] = nil
+                    if b["slot"] as? String == "daily" {
+                        b["slot"] = nil
+                        b["needsPhoto"] = (b["approval"] as? String) == "photo"
+                    }
                     let _: OK = try await API.shared.send("POST", "/api/kids/\(kidId)/chores", b)
                 }
                 for r in shared {
                     let _: OK = try await API.shared.send("PATCH", "/api/shared-chores/\(r.id)", ["kidIds": r.kidIds])
+                }
+                for r in reminders {
+                    let _: OK = try await API.shared.send("PATCH", "/api/kids/\(r.kidId)", ["reminders": r.list])
                 }
                 lastError = nil
             } catch {
@@ -645,11 +661,11 @@ final class AppModel: ObservableObject {
     func deleteChore(_ chore: ChoreDTO) async { await parentCall("DELETE", "/api/chores/\(chore.id)") }
 
     /// weekend = nil means Friday and Saturday nights use the school-night times.
-    func setBedtime(kidId: String, start: String, end: String, weekend: (String, String)?, reminders: [String]) async {
+    /// Bedtime reminders are saved from the chore chart, so this leaves them alone.
+    func setBedtime(kidId: String, start: String, end: String, weekend: (String, String)?) async {
         await parentCall("PATCH", "/api/kids/\(kidId)", [
             "bedtimeStart": start, "bedtimeEnd": end,
             "weekendBedtimeStart": weekend?.0 ?? NSNull(), "weekendBedtimeEnd": weekend?.1 ?? NSNull(),
-            "reminders": reminders,
         ])
     }
 
