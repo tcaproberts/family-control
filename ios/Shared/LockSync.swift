@@ -112,7 +112,9 @@ enum LockSync {
     /// `authorized` = Screen Time permission is known to be granted. The app passes its real status.
     /// Extensions pass true: they only run on a device where it was granted, and every schedule
     /// call is a `try?`, so a refusal just leaves things as they were.
-    static func merge(_ lock: ServerLock, into s: inout FamilyState, authorized: Bool = true) {
+    /// `schedules: false` only updates `s` and starts or stops no DeviceActivity schedules; applyPush
+    /// uses it to save the new state before it calls any Screen Time API.
+    static func merge(_ lock: ServerLock, into s: inout FamilyState, authorized: Bool = true, schedules: Bool = true) {
         if s.date != lock.date {
             s.date = lock.date
             s.doneIds = []
@@ -127,7 +129,7 @@ enum LockSync {
         s.pausedIndefinitely = lock.pauseIndefinite
         s.pausedUntil = lock.pauseUntil
         s.pauseFrom = lock.pauseFrom
-        if pauseChanged {
+        if pauseChanged && schedules {
             if s.pausedIndefinitely || s.pausedUntil != nil {
                 try? Schedules.startPause(from: s.pauseFrom, until: s.pausedUntil)
             } else {
@@ -140,7 +142,7 @@ enum LockSync {
         if passDate != s.dayPassDate || lock.dayPassSkipsBedtime != (s.dayPassSkipsBedtime ?? false) {
             s.dayPassDate = passDate
             s.dayPassSkipsBedtime = lock.dayPassSkipsBedtime
-            if passDate != nil { try? Schedules.startDayPass() } else { Schedules.stopDayPass() }
+            if schedules { if passDate != nil { try? Schedules.startDayPass() } else { Schedules.stopDayPass() } }
         }
 
         // Bedtime: school nights, plus weekends if they differ.
@@ -153,7 +155,7 @@ enum LockSync {
                 s.bedtimeEnd = b
                 s.weekendBedtimeStart = bed.weekendStart
                 s.weekendBedtimeEnd = bed.weekendEnd
-                if authorized { try? Schedules.startBedtime(s) }
+                if authorized && schedules { try? Schedules.startBedtime(s) }
                 // Restarting the schedules never calls the Monitor's intervalDidEnd, so a bedtime
                 // moved later would leave the screens locked until morning. Match the new window now.
                 s.inBedtime = s.isBedtime()
@@ -172,7 +174,7 @@ enum LockSync {
             if s.routinesOn != routine.on || (s.gateWindows ?? []) != windows {
                 s.routinesOn = routine.on
                 s.gateWindows = windows
-                if authorized { Schedules.startGates(s) }
+                if authorized && schedules { Schedules.startGates(s) }
             }
         }
     }
@@ -195,27 +197,56 @@ enum LockSync {
     /// Apply the lock state carried in a push payload (`fc`), with no network and without the app's UI.
     /// Returns true when the payload held newer state. Pushes can arrive late or out of order, so an
     /// older payload only re-applies the shields from the saved state.
+    ///
+    /// Order matters. The new state is saved to the App Group FIRST, before any DeviceActivity or
+    /// ManagedSettings call. In the Notification Service Extension those calls are undocumented: if
+    /// iOS refuses one, or ends the extension partway, the saved state still lets the shield's OK
+    /// button, the Monitor, and the next app launch apply it. (Build 53 test, 2026-12-10: a Lock Now
+    /// and a Resume sent to a swiped-away app changed nothing, and OK on the shield didn't either,
+    /// so the state never reached the App Group.)
+    ///
+    /// `source` is a short name for the caller ("nse", "app"); each step is noted in PushTrace so the
+    /// next test shows where a push stopped.
     @discardableResult
-    static func applyPush(_ userInfo: [AnyHashable: Any]) -> Bool {
-        guard Shields.isKidDevice else { return false }
+    static func applyPush(_ userInfo: [AnyHashable: Any], source: String = "app") -> Bool {
+        PushTrace.note(source, .received)
+        guard Shields.isKidDevice else { PushTrace.note(source, .notKid); return false }
         guard let raw = userInfo["fc"] as? [String: Any],
               JSONSerialization.isValidJSONObject(raw),
               let data = try? JSONSerialization.data(withJSONObject: raw),
               let push = try? JSONDecoder().decode(PushLock.self, from: data)
         else {
+            PushTrace.note(source, .noState)
             reapply()
             return false
         }
         if let ts = push.ts, ts <= AppGroup.defaults.double(forKey: stampKey) {
+            PushTrace.note(source, .stale)
             reapply()
             return false
         }
+        let lock = push.serverLock
         var s = StateStore.load()
         s.resetIfNewDay()
-        merge(push.serverLock, into: &s)
-        StateStore.save(s)
+        let before = s
+
+        // 1. Save the new state with no Screen Time calls.
+        var staged = before
+        merge(lock, into: &staged, schedules: false)
+        StateStore.save(staged)
         if let ts = push.ts { AppGroup.defaults.set(ts, forKey: stampKey) }
+        PushTrace.note(source, .saved)
+
+        // 2. Restart the schedules that changed (compared with the state before this push), then
+        //    save again: restarting bedtime can update `inBedtime`.
+        s = before
+        merge(lock, into: &s)
+        StateStore.save(s)
+        PushTrace.note(source, .scheduled)
+
+        // 3. Set the shields.
         Shields.apply(s)
+        PushTrace.note(source, .shielded)
         return true
     }
 
@@ -226,5 +257,27 @@ enum LockSync {
         let s = StateStore.load()
         Shields.apply(s, now: now)
         return s.lockReason(now: now)
+    }
+}
+
+/// Where the last push got to on this device, kept in the App Group so the app can report it
+/// (POST /api/kid/health, `lastPush`). Each step overwrites the one before, so the saved step is the
+/// last one reached: "saved" with no "shielded" means iOS stopped the extension at the Screen Time
+/// calls; no entry newer than the parent's tap means the push never arrived or never ran the code.
+enum PushTrace {
+    enum Step: String { case received, notKid, noState, stale, saved, scheduled, shielded }
+    private static let key = "lastPush"
+
+    static func note(_ source: String, _ step: Step) {
+        AppGroup.defaults.set(["source": source, "step": step.rawValue, "at": Date().timeIntervalSince1970], forKey: key)
+    }
+
+    /// For the health report: {source, step, at (ISO 8601)}, or nil if no push has been seen.
+    static func last() -> [String: String]? {
+        guard let d = AppGroup.defaults.dictionary(forKey: key),
+              let source = d["source"] as? String, let step = d["step"] as? String,
+              let at = d["at"] as? Double else { return nil }
+        return ["source": source, "step": step,
+                "at": ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: at))]
     }
 }

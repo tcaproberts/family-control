@@ -23,7 +23,7 @@ final class NotificationService: UNNotificationServiceExtension {
                              withContentHandler contentHandler: @escaping (UNNotificationContent) -> Void) {
         handler = contentHandler
         content = request.content
-        LockSync.applyPush(request.content.userInfo)
+        LockSync.applyPush(request.content.userInfo, source: "nse")
         deliver()
     }
 

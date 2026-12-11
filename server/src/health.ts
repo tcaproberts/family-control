@@ -19,6 +19,8 @@ export interface IosReport {
   testFlight: boolean;
   screenTime: "approved" | "denied" | "notDetermined" | "unknown";
   always: { apps: number; categories: number; sites: number };
+  /** Where the last lock push got to on the phone (ios/Shared/LockSync.swift, PushTrace). null = none seen yet. */
+  lastPush: { source: string; step: string; at: string } | null;
 }
 export interface WindowsReport {
   platform: "windows";
@@ -36,6 +38,13 @@ const s = (x: unknown, max = 40) => (typeof x === "string" ? x.trim().slice(0, m
 const n = (x: unknown) => (typeof x === "number" && Number.isFinite(x) ? Math.max(0, Math.min(10_000, Math.floor(x))) : 0);
 const b = (x: unknown, d = false) => (typeof x === "boolean" ? x : d);
 
+function pushIn(x: unknown): IosReport["lastPush"] {
+  if (!isObj(x)) return null;
+  const at = s(x.at, 40);
+  if (!at || Number.isNaN(Date.parse(at))) return null;
+  return { source: s(x.source, 10), step: s(x.step, 20), at: new Date(at).toISOString() };
+}
+
 /** A report from a device, cleaned up. null = not a report we understand. */
 export function reportIn(x: unknown): DeviceReport | null {
   if (!isObj(x)) return null;
@@ -51,6 +60,7 @@ export function reportIn(x: unknown): DeviceReport | null {
       testFlight: b(x.testFlight),
       screenTime: st === "approved" || st === "denied" || st === "notDetermined" ? st : "unknown",
       always: { apps: n(always.apps), categories: n(always.categories), sites: n(always.sites) },
+      lastPush: pushIn(x.lastPush),
     };
   }
   if (x.platform === "windows") {
