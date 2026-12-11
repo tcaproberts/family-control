@@ -468,7 +468,7 @@ final class AppModel: ObservableObject {
 
     func saveShared(_ c: SharedChoreDTO, isNew: Bool) async {
         let b: [String: Any] = ["title": c.title, "slot": c.slot, "dayTypes": c.dayTypes, "approval": c.approval,
-                                "carry": c.carry, "kidIds": c.kidIds]
+                                "carry": c.carry, "kidIds": c.kidIds, "weekdays": c.weekdays ?? NSNull()]
         await parentCall(isNew ? "POST" : "PATCH", isNew ? "/api/shared-chores" : "/api/shared-chores/\(c.id)", b)
     }
 

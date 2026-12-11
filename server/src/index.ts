@@ -26,6 +26,8 @@ type Json = Record<string, unknown>;
 
 const PHOTO_MAX_BYTES = 4_000_000;
 const PHOTO_KEEP_DAYS = 7;
+const REF_PREFIX = "ref-";   // a chore's "done right" photo, kept until the chore drops it
+const REF_KEY = /^ref-[A-Za-z0-9_-]{8,70}\.jpg$/;
 const PAIR_CODE_MINUTES = 15;
 const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"; // no 0/O, 1/I/L
 
@@ -175,6 +177,7 @@ interface KidRow {
 interface ChoreRow {
   id: string; kid_id: string; title: string; needs_photo: number; sort: number;
   slot: string | null; day_types: string; approval: string; carry: number;
+  weekdays: string | null; ref_photo: string | null; show_ref: number;
 }
 interface SubRow {
   id: string; kid_id: string; date: string; items: string; status: string; note: string | null;
@@ -182,10 +185,20 @@ interface SubRow {
   slot: string | null;
 }
 
-const choreOut = (c: ChoreRow) => ({ id: c.id, title: c.title, needsPhoto: !!c.needs_photo });
+/** A chore's weekday picks (0 = Sunday), or null for every day. */
+const weekdaysOut = (c: ChoreRow): number[] | null => {
+  try { const d = c.weekdays ? JSON.parse(c.weekdays) : null; return Array.isArray(d) && d.length ? d : null; } catch { return null; }
+};
+/** The kid's copy only carries the reference photo when a parent turned "Kids can see it" on. */
+const choreOut = (c: ChoreRow) => ({
+  id: c.id, title: c.title, needsPhoto: !!c.needs_photo, weekdays: weekdaysOut(c),
+  refPhoto: c.show_ref && c.ref_photo ? c.ref_photo : null, showRef: !!c.show_ref,
+});
+/** The parent's full copy: every setting, including the reference photo. */
 const routineChoreOut = (c: ChoreRow) => ({
-  id: c.id, title: c.title, needsPhoto: c.approval === "photo", slot: c.slot,
+  id: c.id, title: c.title, needsPhoto: c.slot ? c.approval === "photo" : !!c.needs_photo, slot: c.slot,
   dayTypes: JSON.parse(c.day_types || "[]") as string[], approval: c.approval, carry: !!c.carry,
+  weekdays: weekdaysOut(c), refPhoto: c.ref_photo, showRef: !!c.show_ref,
 });
 const subOut = (s: SubRow) => ({
   id: s.id, kidId: s.kid_id, date: s.date, items: JSON.parse(s.items), status: s.status, note: s.note,
@@ -269,8 +282,10 @@ async function kidView(env: Env, kidId: string, w?: R.World) {
       neverLockCheck: !!kid.never_lock_check,
     },
     date,
-    // The daily list (kids without routines). Routine chores are in routineChores.
-    chores: (chores.results as ChoreRow[]).filter((c) => !c.slot).map(choreOut),
+    // Today's daily list (kids without routines): chores picked for another weekday are left off.
+    // Routine chores are in routineChores; dailyChores is the whole daily list, for the chore chart.
+    chores: (chores.results as ChoreRow[]).filter((c) => !c.slot && R.onWeekday(c.weekdays, date)).map(choreOut),
+    dailyChores: (chores.results as ChoreRow[]).filter((c) => !c.slot).map(routineChoreOut),
     routineChores: (chores.results as ChoreRow[]).filter((c) => !!c.slot).map(routineChoreOut),
     routines: R.routinesOut(w, kidId),
     routine: await R.routineView(w, kidId),
@@ -479,7 +494,14 @@ async function aiReview(env: Env, sub: SubRow) {
       results.push({ choreId: item.choreId, title: item.title, verdict: "unsure", reason: "Photo missing." });
       continue;
     }
-    const v = await reviewPhoto(env, item.title, new Uint8Array(buf));
+    // The parent's "done right" photo for this chore, when there is one, to compare against.
+    let ref: Uint8Array | undefined;
+    if (!item.choreId.startsWith("s:")) {
+      const c = await env.DB.prepare("SELECT ref_photo FROM chores WHERE id = ?").bind(item.choreId).first<{ ref_photo: string | null }>();
+      const rb = c?.ref_photo ? await env.PHOTOS.get(c.ref_photo, "arrayBuffer") : null;
+      if (rb) ref = new Uint8Array(rb);
+    }
+    const v = await reviewPhoto(env, item.title, new Uint8Array(buf), ref);
     asked = true;
     results.push({ choreId: item.choreId, title: item.title, ...v });
   }
@@ -575,12 +597,21 @@ async function handle(req: Request, env: Env, ctx: ExecutionContext): Promise<Re
     return json({ ok: true });
   }
 
-  // Photos: parents see all; a kid sees their own.
+  // Photos: parents see all; a kid sees their own. A chore's "done right" photo (ref-...) is a
+  // parent's; a kid sees it only on their own chore, and only when a parent turned "Kids can see it" on.
   const photoMatch = path.match(/^\/api\/photos\/([A-Za-z0-9_-]{8,80}\.jpg)$/);
   if (photoMatch && m === "GET") {
     const key = photoMatch[1];
-    const meta = await env.DB.prepare("SELECT kid_id FROM photos WHERE key = ?").bind(key).first<{ kid_id: string }>();
-    if (!meta || (dev.role === "kid" && meta.kid_id !== dev.kidId)) return fail(404, "not found");
+    if (key.startsWith(REF_PREFIX)) {
+      if (dev.role === "kid") {
+        const ok = await env.DB.prepare("SELECT 1 FROM chores WHERE ref_photo = ? AND kid_id = ? AND active = 1 AND show_ref = 1 LIMIT 1")
+          .bind(key, dev.kidId).first();
+        if (!ok) return fail(404, "not found");
+      }
+    } else {
+      const meta = await env.DB.prepare("SELECT kid_id FROM photos WHERE key = ?").bind(key).first<{ kid_id: string }>();
+      if (!meta || (dev.role === "kid" && meta.kid_id !== dev.kidId)) return fail(404, "not found");
+    }
     const buf = await env.PHOTOS.get(key, "arrayBuffer");
     if (!buf) return fail(404, "not found");
     return new Response(buf, { headers: { "content-type": "image/jpeg", "cache-control": "private, max-age=86400" } });
@@ -615,15 +646,21 @@ async function sharedIn(env: Env, b: Json, create: boolean) {
     dayTypes: R.dayTypesIn(b.dayTypes) ?? (create ? [...R.DAY_TYPES] : undefined),
     approval: R.isApproval(b.approval) ? b.approval : create ? ("photo" as const) : undefined,
     carry: typeof b.carry === "boolean" ? b.carry : create ? true : undefined,
+    // undefined = leave as is; null = every day.
+    weekdays: b.weekdays === undefined ? (create ? null : undefined) : R.weekdaysIn(b.weekdays),
     kidIds,
   };
 }
 
 /**
  * The chore chart's Save. Body (every part optional):
- *   add:       [{ kidId, title, slot, approval?, carry?, dayTypes? }]  a chore for that kid (skipped if they have it).
- *              slot "daily" = the daily list (kids without routines); approval "photo" = a photo is needed.
- *   update:    [{ id, title?, approval?, carry?, dayTypes? }]          change a kid's chore (routine or daily)
+ *   add:       [{ kidId, title, slot, approval?, carry?, dayTypes?, weekdays?, refPhoto?, showRef? }]
+ *              a chore for that kid (skipped if they have it). slot "daily" = the daily list (kids without
+ *              routines); approval "photo" = a photo is needed.
+ *   update:    [{ id, title?, slot?, approval?, carry?, dayTypes?, weekdays?, refPhoto?, showRef? }]
+ *              change a kid's chore (routine or daily). slot moves it to another routine or the daily list.
+ *              weekdays: [0-6] (0 = Sunday), or null for every day. refPhoto: a "ref-" key from
+ *              /api/reference-photo, or null to drop it. showRef: the kid can see the reference photo.
  *   remove:    [choreId]                                             chores to take off
  *   shared:    [{ id, kidIds }]                                      who a shared chore rotates between (at least one kid)
  *   reminders: [{ kidId, list }]                                     a kid's bedtime reminders (replaces the list)
@@ -643,12 +680,17 @@ async function choreChart(env: Env, ctx: ExecutionContext, b: Json): Promise<Res
   const reminders = list(b.reminders);
   if (adds.length + updates.length + removes.length + shared.length + reminders.length > 600) return fail(400, "Too many changes at once.");
 
-  const existing = (await env.DB.prepare("SELECT id, kid_id, title, slot FROM chores WHERE active = 1")
-    .all<{ id: string; kid_id: string; title: string; slot: string | null }>()).results;
+  const existing = (await env.DB.prepare("SELECT id, kid_id, title, slot, ref_photo FROM chores WHERE active = 1")
+    .all<{ id: string; kid_id: string; title: string; slot: string | null; ref_photo: string | null }>()).results;
   const keyOf = (kidId: string, slot: string | null, title: string) => `${kidId}|${slot ?? "daily"}|${title.toLowerCase()}`;
   const has = new Set(existing.map((c) => keyOf(c.kid_id, c.slot, c.title)));
   const byId = new Map(existing.map((c) => [c.id, c]));
   const slotIn = (x: unknown): string | null | undefined => (x === "daily" ? null : R.isSlot(x) ? x : undefined);
+  // undefined = leave as is; null = none.
+  const refIn = (x: unknown): string | null | undefined =>
+    x === null ? null : typeof x === "string" && REF_KEY.test(x) ? x : undefined;
+  const weekdaysJson = (x: unknown) => { const d = R.weekdaysIn(x); return d ? JSON.stringify(d) : null; };
+  const dropped = new Set<string>();   // reference photos no longer on a chore, removed from storage after
 
   for (const id of removes) {
     const c = byId.get(id);
@@ -663,12 +705,27 @@ async function choreChart(env: Env, ctx: ExecutionContext, b: Json): Promise<Res
     if (!isObj(u) || typeof u.id !== "string") return fail(400, "A chore change needs the chore's id.");
     const c = byId.get(u.id);
     if (!c) continue;
-    const title = str(u.title, 80);
-    if (title && title !== c.title) {
-      has.delete(keyOf(c.kid_id, c.slot, c.title));
-      has.add(keyOf(c.kid_id, c.slot, title));
-      stmts.push(env.DB.prepare("UPDATE chores SET title = ? WHERE id = ?").bind(title, u.id));
+    const title = str(u.title, 80) || c.title;
+    const moved = u.slot === undefined ? undefined : slotIn(u.slot);
+    const slot = moved === undefined ? c.slot : moved;
+    if (title !== c.title || slot !== c.slot) {
+      const key = keyOf(c.kid_id, slot, title);
+      // Leave it where it was if the kid already has a chore by that name there.
+      if (!has.has(key) || key === keyOf(c.kid_id, c.slot, c.title)) {
+        has.delete(keyOf(c.kid_id, c.slot, c.title));
+        has.add(key);
+        stmts.push(env.DB.prepare("UPDATE chores SET title = ?, slot = ? WHERE id = ?").bind(title, slot, u.id));
+        c.title = title; c.slot = slot;
+      }
     }
+    if (u.weekdays !== undefined) stmts.push(env.DB.prepare("UPDATE chores SET weekdays = ? WHERE id = ?").bind(weekdaysJson(u.weekdays), u.id));
+    const ref = refIn(u.refPhoto);
+    if (ref !== undefined && ref !== c.ref_photo) {
+      stmts.push(env.DB.prepare("UPDATE chores SET ref_photo = ? WHERE id = ?").bind(ref, u.id));
+      if (c.ref_photo) dropped.add(c.ref_photo);
+      c.ref_photo = ref;
+    }
+    if (typeof u.showRef === "boolean") stmts.push(env.DB.prepare("UPDATE chores SET show_ref = ? WHERE id = ?").bind(u.showRef ? 1 : 0, u.id));
     if (R.isApproval(u.approval)) {
       stmts.push(env.DB.prepare("UPDATE chores SET approval = ?, needs_photo = ? WHERE id = ?").bind(u.approval, u.approval === "photo" ? 1 : 0, u.id));
     }
@@ -690,9 +747,10 @@ async function choreChart(env: Env, ctx: ExecutionContext, b: Json): Promise<Res
     has.add(key);
     const approval = R.isApproval(a.approval) ? a.approval : slot ? "self" : "parent";
     const dayTypes = R.dayTypesIn(a.dayTypes) ?? [...R.DAY_TYPES];
-    stmts.push(env.DB.prepare("INSERT INTO chores (id, kid_id, title, needs_photo, sort, created_at, slot, day_types, approval, carry) " +
-      "VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(sort), 0) + 1 FROM chores WHERE kid_id = ?), ?, ?, ?, ?, ?)")
-      .bind(randomId(9), kidId, title, approval === "photo" ? 1 : 0, kidId, now, slot, JSON.stringify(dayTypes), approval, a.carry === false ? 0 : 1));
+    stmts.push(env.DB.prepare("INSERT INTO chores (id, kid_id, title, needs_photo, sort, created_at, slot, day_types, approval, carry, weekdays, ref_photo, show_ref) " +
+      "VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(sort), 0) + 1 FROM chores WHERE kid_id = ?), ?, ?, ?, ?, ?, ?, ?, ?)")
+      .bind(randomId(9), kidId, title, approval === "photo" ? 1 : 0, kidId, now, slot, JSON.stringify(dayTypes), approval, a.carry === false ? 0 : 1,
+        weekdaysJson(a.weekdays), refIn(a.refPhoto) ?? null, a.showRef === true ? 1 : 0));
     touched.add(kidId);
   }
 
@@ -721,7 +779,15 @@ async function choreChart(env: Env, ctx: ExecutionContext, b: Json): Promise<Res
       .bind(JSON.stringify(choreRowsIn(b.rows))));
   }
 
+  for (const id of removes) { const k = existing.find((c) => c.id === id)?.ref_photo; if (k) dropped.add(k); }
   if (stmts.length) await env.DB.batch(stmts);
+  // A dropped reference photo is removed from storage once no chore uses it.
+  ctx.waitUntil((async () => {
+    for (const k of dropped) {
+      const used = await env.DB.prepare("SELECT 1 FROM chores WHERE ref_photo = ? AND active = 1 LIMIT 1").bind(k).first();
+      if (!used) await env.PHOTOS.delete(k);
+    }
+  })());
   ctx.waitUntil(Promise.all([...touched].filter((id) => kidIds.has(id)).map((id) => notifyKid(env, id, "Chores updated", "Your chore chart changed."))));
   return json(await familyView(env));
 }
@@ -860,7 +926,8 @@ async function kidRoutes(req: Request, env: Env, ctx: ExecutionContext, dev: Dev
     const b = await body(req);
     const date = today(env);
     const settings = await readSettings(env);
-    const chores = (await env.DB.prepare("SELECT * FROM chores WHERE kid_id = ? AND active = 1 AND slot IS NULL").bind(kidId).all<ChoreRow>()).results;
+    const chores = (await env.DB.prepare("SELECT * FROM chores WHERE kid_id = ? AND active = 1 AND slot IS NULL").bind(kidId).all<ChoreRow>()).results
+      .filter((c) => R.onWeekday(c.weekdays, date));
     if (!chores.length) return fail(400, "No chores are set up yet.");
     const given = new Map<string, string | undefined>();
     for (const it of Array.isArray(b.items) ? b.items : []) {
@@ -955,15 +1022,29 @@ async function parentRoutes(req: Request, env: Env, ctx: ExecutionContext, dev: 
   // Chore chart: many assignment changes saved at once, with one "Chores updated" push per kid touched.
   if (path === "/api/chore-chart" && m === "POST") return choreChart(env, ctx, await body(req));
 
+  // A chore's "done right" photo, from the parent's camera or library. Kept with no expiry; the
+  // chart's Save puts the key on the chore. Returns { key }.
+  if (path === "/api/reference-photo" && m === "POST") {
+    const type = req.headers.get("content-type") ?? "";
+    if (!type.startsWith("image/jpeg")) return fail(415, "JPEG only");
+    const bytes = new Uint8Array(await req.arrayBuffer());
+    if (bytes.length < 1000 || bytes.length > PHOTO_MAX_BYTES) return fail(413, "photo too large or empty");
+    if (bytes[0] !== 0xff || bytes[1] !== 0xd8) return fail(415, "not a JPEG");
+    const key = `${REF_PREFIX}${randomId(18)}.jpg`;
+    await env.PHOTOS.put(key, bytes);
+    return json({ key });
+  }
+
   // Shared chores that rotate weekly between kids.
   if (path === "/api/shared-chores" && m === "POST") {
     const b = await body(req);
     const v = await sharedIn(env, b, true);
     if (v instanceof Response) return v;
     const id = randomId(9);
-    await env.DB.prepare("INSERT INTO shared_chores (id, title, slot, day_types, approval, carry, kid_ids, sort, created_at) " +
-      "VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(sort), 0) + 1 FROM shared_chores), ?)")
-      .bind(id, v.title, v.slot, JSON.stringify(v.dayTypes), v.approval, v.carry ? 1 : 0, JSON.stringify(v.kidIds), nowIso()).run();
+    await env.DB.prepare("INSERT INTO shared_chores (id, title, slot, day_types, approval, carry, kid_ids, sort, created_at, weekdays) " +
+      "VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(sort), 0) + 1 FROM shared_chores), ?, ?)")
+      .bind(id, v.title, v.slot, JSON.stringify(v.dayTypes), v.approval, v.carry ? 1 : 0, JSON.stringify(v.kidIds), nowIso(),
+        v.weekdays ? JSON.stringify(v.weekdays) : null).run();
     await refreshAllKids(env, ctx, "Chores updated", "A shared chore changed.");
     return json(await familyView(env));
   }
@@ -1062,9 +1143,10 @@ async function parentRoutes(req: Request, env: Env, ctx: ExecutionContext, dev: 
     } else {
       const v = await sharedIn(env, await body(req), false);
       if (v instanceof Response) return v;
-      await env.DB.prepare("UPDATE shared_chores SET title = ?, slot = ?, day_types = ?, approval = ?, carry = ?, kid_ids = ? WHERE id = ?").bind(
+      await env.DB.prepare("UPDATE shared_chores SET title = ?, slot = ?, day_types = ?, approval = ?, carry = ?, kid_ids = ?, weekdays = ? WHERE id = ?").bind(
         v.title ?? row.title, v.slot ?? row.slot, v.dayTypes ? JSON.stringify(v.dayTypes) : row.day_types, v.approval ?? row.approval,
-        v.carry === undefined ? row.carry : v.carry ? 1 : 0, v.kidIds ? JSON.stringify(v.kidIds) : row.kid_ids, mm[1]).run();
+        v.carry === undefined ? row.carry : v.carry ? 1 : 0, v.kidIds ? JSON.stringify(v.kidIds) : row.kid_ids,
+        v.weekdays === undefined ? row.weekdays : v.weekdays ? JSON.stringify(v.weekdays) : null, mm[1]).run();
     }
     await refreshAllKids(env, ctx, "Chores updated", "A shared chore changed.");
     return json(await familyView(env));

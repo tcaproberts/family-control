@@ -242,13 +242,14 @@ struct StatusBanner: View {
 /// Loads a chore photo from the server with this device's token.
 struct RemotePhoto: View {
     let key: String
+    var fit = false            // show the whole photo instead of filling the frame
     @State private var image: UIImage?
     @State private var failed = false
 
     var body: some View {
         Group {
             if let image {
-                Image(uiImage: image).resizable().scaledToFill()
+                if fit { Image(uiImage: image).resizable().scaledToFit() } else { Image(uiImage: image).resizable().scaledToFill() }
             } else if failed {
                 Image(systemName: "photo.badge.exclamationmark").foregroundStyle(.secondary)
             } else {

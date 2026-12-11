@@ -283,6 +283,9 @@ struct RequestView: View {
                                 .frame(maxWidth: .infinity, minHeight: 220, maxHeight: 320)
                                 .clipShape(RoundedRectangle(cornerRadius: 12))
                         }
+                        if item.photoKey != nil, let ref = model.referencePhoto(choreId: item.choreId) {
+                            DoneRightThumb(key: ref)
+                        }
                         if let ai = sub.ai?.first(where: { $0.choreId == item.choreId }), let reason = ai.reason {
                             Label("AI: \(reason)", systemImage: "sparkles").font(.footnote).foregroundStyle(.secondary)
                         }

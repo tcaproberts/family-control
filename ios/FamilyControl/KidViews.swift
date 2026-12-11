@@ -135,13 +135,18 @@ struct ChoreRow: View {
         let needsPhoto = model.photoNeeded(chore)
         let photoKey = model.state.photoKeys[chore.id]
         HStack {
-            Button {
-                if needsPhoto && photoKey == nil { onCamera() } else { model.toggle(chore) }
-            } label: {
-                Label(chore.title, systemImage: done ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(done ? .green : .primary)
+            VStack(alignment: .leading, spacing: 4) {
+                Button {
+                    if needsPhoto && photoKey == nil { onCamera() } else { model.toggle(chore) }
+                } label: {
+                    Label(chore.title, systemImage: done ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(done ? .green : .primary)
+                }
+                .buttonStyle(.plain)
+                if let ref = chore.refPhoto, chore.showRef == true {
+                    DoneRightButton(key: ref, title: chore.title)
+                }
             }
-            .buttonStyle(.plain)
             Spacer()
             if needsPhoto {
                 if model.uploading.contains(chore.id) {

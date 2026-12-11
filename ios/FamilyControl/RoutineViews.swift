@@ -89,6 +89,7 @@ struct GateChoreRow: View {
         let needsPhoto = chore.approval == "photo" && !chore.done
         let photoKey = model.state.photoKeys[chore.id]
         HStack {
+            VStack(alignment: .leading, spacing: 4) {
             Button {
                 guard !chore.done else { return }
                 if needsPhoto && photoKey == nil { onCamera() } else { model.toggle(id: chore.id) }
@@ -107,6 +108,10 @@ struct GateChoreRow: View {
                 }
             }
             .buttonStyle(.plain)
+            if let ref = chore.refPhoto, !chore.done {
+                DoneRightButton(key: ref, title: chore.title)
+            }
+            }
             Spacer()
             if needsPhoto {
                 if model.uploading.contains(chore.id) {
@@ -231,6 +236,9 @@ struct GateDetailView: View {
                                     RemotePhoto(key: key)
                                         .frame(maxWidth: .infinity, minHeight: 220, maxHeight: 320)
                                         .clipShape(RoundedRectangle(cornerRadius: 12))
+                                }
+                                if item.photoKey != nil, let ref = model.referencePhoto(choreId: item.choreId) {
+                                    DoneRightThumb(key: ref)
                                 }
                             }
                             .padding(.vertical, 4)
@@ -542,6 +550,12 @@ struct SharedChoreEditor: View {
                     }
                 }
                 RoutineChoreOptions(approval: $chore.approval, carry: $chore.carry, dayTypes: $dayTypes)
+                Section {
+                    WeekdayCircles(days: $chore.weekdays)
+                } footer: {
+                    Text(chore.weekdays == nil ? "Tap days of the week to have it only on those days."
+                                               : "\(Weekdays.title(chore.weekdays)), when that day is a day type turned on above.")
+                }
                 Section {
                     ForEach(model.family?.kids ?? []) { k in
                         Toggle(k.kid.name, isOn: Binding(

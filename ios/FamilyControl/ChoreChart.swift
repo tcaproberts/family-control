@@ -3,7 +3,8 @@ import SwiftUI
 // Parent → Chore chart: every chore down the side in Morning, After school, Evening, and Daily list
 // sections, one column per kid, plus each kid's bedtime reminders. Tick a box to give that kid the
 // chore. A chore nobody has stands out in orange. Tap a chore's name to rename it, turn photo required
-// on or off, or change how it's checked, its days, or whether it carries forward. Each routine has a
+// on or off, or change how it's checked, its routine, its days and weekdays, its "done right" photo,
+// or whether it carries forward. Each routine has a
 // Times page. Everything is a draft until Save, which sends every change in one call.
 
 /// One chore chart change for a shared chore: who it takes turns between.
@@ -30,6 +31,9 @@ struct ChoreChart: Equatable {
         var dayTypes: [String]
         var approval: String           // self | photo | parent
         var carry: Bool
+        var weekdays: [Int]? = nil     // 0 = Sunday; nil = every day
+        var refPhoto: String? = nil    // the "done right" photo
+        var showRef = false            // the kid can see it
         var mixed = false              // kids had it set up differently when loaded
         var edited = false             // settings changed here: every ticked kid gets these settings
 
@@ -38,6 +42,20 @@ struct ChoreChart: Equatable {
         var isShared: Bool { sharedId != nil }
         var isDaily: Bool { slot == ChoreChart.daily }
         var needsPhoto: Bool { approval == "photo" }
+
+        /// The same chore in another section. The daily list only has photo or parent approval.
+        func moved(to section: String) -> Row {
+            var r = self
+            guard section != slot else { return r }
+            r.slot = section
+            if section == ChoreChart.daily {
+                if r.approval != "photo" { r.approval = "parent" }
+                r.carry = false
+            } else if slot == ChoreChart.daily {
+                r.carry = true
+            }
+            return r
+        }
     }
 
     struct ReminderRow: Identifiable, Equatable {
@@ -68,13 +86,16 @@ struct ChoreChart: Equatable {
         func note(_ kidId: String, slot: String, _ c: ChoreDTO, approval: String, carry: Bool, days given: [String]) {
             let k = key(slot, c.title)
             let days = Routine.dayTypes.filter { given.contains($0) }
+            let weekdays = Weekdays.normalized(c.weekdays)
             if var r = rows[k] {
-                if r.approval != approval || r.carry != carry || r.dayTypes != days { r.mixed = true }
+                if r.approval != approval || r.carry != carry || r.dayTypes != days || r.weekdays != weekdays
+                    || r.refPhoto != c.refPhoto || r.showRef != (c.showRef ?? false) { r.mixed = true }
                 r.kids.insert(kidId)
                 rows[k] = r
             } else {
                 rows[k] = Row(uid: k, baseKey: k, slot: slot, title: c.title.trimmingCharacters(in: .whitespaces),
-                              sharedId: nil, kids: [kidId], dayTypes: days, approval: approval, carry: carry)
+                              sharedId: nil, kids: [kidId], dayTypes: days, approval: approval, carry: carry,
+                              weekdays: weekdays, refPhoto: c.refPhoto, showRef: c.showRef ?? false)
                 order.append(k)
             }
             chores["\(kidId)|\(k)", default: []].append(c)
@@ -86,7 +107,7 @@ struct ChoreChart: Equatable {
                 note(kid.id, slot: slot, c, approval: c.approval ?? (c.needsPhoto ? "photo" : "self"),
                      carry: c.carry ?? true, days: c.dayTypes ?? Routine.dayTypes)
             }
-            for c in kid.chores where c.slot == nil {
+            for c in kid.dailyChores ?? kid.chores where c.slot == nil {
                 note(kid.id, slot: daily, c, approval: c.needsPhoto ? "photo" : "parent", carry: false, days: Routine.dayTypes)
             }
         }
@@ -119,7 +140,7 @@ struct ChoreChart: Equatable {
     static func sharedRows(_ family: FamilyResponse) -> [Row] {
         (family.routines?.shared ?? []).filter { Routine.slots.contains($0.slot) }.map { s in
             Row(uid: "s:\(s.id)", baseKey: nil, slot: s.slot, title: s.title, sharedId: s.id, kids: Set(s.kidIds),
-                dayTypes: s.dayTypes, approval: s.approval, carry: s.carry)
+                dayTypes: s.dayTypes, approval: s.approval, carry: s.carry, weekdays: Weekdays.normalized(s.weekdays))
         }
     }
 
@@ -207,8 +228,11 @@ struct ChoreChart: Equatable {
             }
             let mine = { (kid: String) -> [ChoreDTO] in row.baseKey.flatMap { chores["\(kid)|\($0)"] } ?? [] }
             for kid in kidOrder where row.kids.contains(kid) && !was.contains(kid) {
-                out.add.append(["kidId": kid, "title": row.title, "slot": row.slot, "approval": row.approval,
-                                "carry": row.carry, "dayTypes": row.dayTypes])
+                var a: [String: Any] = ["kidId": kid, "title": row.title, "slot": row.slot, "approval": row.approval,
+                                        "carry": row.carry, "dayTypes": row.dayTypes, "showRef": row.showRef]
+                if let w = row.weekdays { a["weekdays"] = w }
+                if let p = row.refPhoto { a["refPhoto"] = p }
+                out.add.append(a)
             }
             for kid in was where !row.kids.contains(kid) {
                 out.remove += mine(kid).map(\.id)
@@ -218,6 +242,10 @@ struct ChoreChart: Equatable {
                 for c in mine(kid) {
                     var u: [String: Any] = [:]
                     if c.title != row.title { u["title"] = row.title }
+                    if (c.slot ?? ChoreChart.daily) != row.slot { u["slot"] = row.slot }
+                    if Weekdays.normalized(c.weekdays) != row.weekdays { u["weekdays"] = row.weekdays.map { $0 as Any } ?? NSNull() }
+                    if c.refPhoto != row.refPhoto { u["refPhoto"] = row.refPhoto.map { $0 as Any } ?? NSNull() }
+                    if (c.showRef ?? false) != row.showRef { u["showRef"] = row.showRef }
                     if row.isDaily {
                         if c.needsPhoto != row.needsPhoto { u["approval"] = row.approval }
                     } else {
@@ -325,7 +353,7 @@ struct ChoreChartView: View {
         }
         .sheet(item: $editing) { row in
             ChoreSettingsSheet(row: row,
-                               taken: Set(draft.rows(row.slot).filter { $0.uid != row.uid }.map { $0.title.lowercased() }),
+                               taken: { slot in Set(draft.rows(slot).filter { $0.uid != row.uid }.map { $0.title.lowercased() }) },
                                onSave: commit,
                                onDelete: { draft.deleteRow(row.uid) })
         }
@@ -360,7 +388,7 @@ struct ChoreChartView: View {
                 Text(pendingText(changes)).font(.footnote).foregroundStyle(.blue)
             }
         } footer: {
-            Text("Tick a box to give that kid the chore. Tap a chore's name to rename it or change photo required, how it's checked, its days, or carrying forward. Swipe right to turn photo required on or off, left to delete. Nothing changes until you tap Save.")
+            Text("Tick a box to give that kid the chore. Tap a chore's name to rename it or change photo required, how it's checked, its routine, its days, its done-right photo, or carrying forward. Touch and hold a chore to move it to another routine. Swipe right to turn photo required on or off, left to delete. Nothing changes until you tap Save.")
         }
     }
 
@@ -379,6 +407,15 @@ struct ChoreChartView: View {
                                       systemImage: row.needsPhoto ? "camera.badge.ellipsis" : "camera.fill")
                             }
                             .tint(.indigo)
+                        }
+                    }
+                    .contextMenu {
+                        if !row.isShared {
+                            Menu("Move to") {
+                                ForEach(ChoreChart.sections.filter { $0 != row.slot }, id: \.self) { s in
+                                    Button(ChoreChart.sectionTitle(s)) { move(row, to: s) }
+                                }
+                            }
                         }
                     }
                     .swipeActions(edge: .trailing) {
@@ -563,6 +600,15 @@ struct ChoreChartView: View {
         draft.toggle(row.uid, kid: kid)
     }
 
+    /// Moves a chore to another routine or the daily list, unless that section has one by that name.
+    private func move(_ row: ChoreChart.Row, to section: String) {
+        if draft.rows(section).contains(where: { $0.uid != row.uid && $0.title.lowercased() == row.title.lowercased() }) {
+            notice = "\(ChoreChart.sectionTitle(section)) already has \(row.title)."
+            return
+        }
+        commit(row.moved(to: section))
+    }
+
     private func photoSwipe(_ row: ChoreChart.Row) {
         var r = row
         r.approval = r.needsPhoto ? (r.isDaily ? "parent" : "self") : "photo"
@@ -660,6 +706,10 @@ private struct ChoreChartRow: View {
                             Image(systemName: "camera.fill").font(.caption).foregroundStyle(.indigo)
                                 .accessibilityLabel("Photo required")
                         }
+                        if row.refPhoto != nil {
+                            Image(systemName: "photo").font(.caption).foregroundStyle(.indigo)
+                                .accessibilityLabel("Has a done-right photo")
+                        }
                     }
                     if row.kids.isEmpty {
                         Text("Nobody").font(.caption.bold()).foregroundStyle(.orange)
@@ -672,6 +722,9 @@ private struct ChoreChartRow: View {
                     }
                     if !row.isDaily, let days = Routine.onlyOn(row.dayTypes) {
                         Text(days).font(.caption).foregroundStyle(.secondary)
+                    }
+                    if let wd = Weekdays.note(row.weekdays) {
+                        Label(wd, systemImage: "calendar").font(.caption).foregroundStyle(.secondary)
                     }
                     if row.edited {
                         Text("Changed").font(.caption.bold()).foregroundStyle(.blue)
@@ -694,16 +747,18 @@ private struct ChoreChartRow: View {
     }
 }
 
-/// One chore's settings for every kid ticked: name, photo required, how it's checked, carry forward, days.
+/// One chore's settings for every kid ticked: name, routine, photo required, how it's checked, carry
+/// forward, day types and weekdays, and the "done right" photo.
 private struct ChoreSettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
     let original: ChoreChart.Row
-    let taken: Set<String>
+    let taken: (String) -> Set<String>   // titles already in a section, besides this chore
     let onSave: (ChoreChart.Row) -> Void
     let onDelete: () -> Void
     @State private var row: ChoreChart.Row
 
-    init(row: ChoreChart.Row, taken: Set<String>, onSave: @escaping (ChoreChart.Row) -> Void, onDelete: @escaping () -> Void) {
+    init(row: ChoreChart.Row, taken: @escaping (String) -> Set<String>, onSave: @escaping (ChoreChart.Row) -> Void,
+         onDelete: @escaping () -> Void) {
         original = row
         self.taken = taken
         self.onSave = onSave
@@ -712,7 +767,24 @@ private struct ChoreSettingsSheet: View {
     }
 
     private var trimmed: String { row.title.trimmingCharacters(in: .whitespaces) }
-    private var clash: Bool { taken.contains(trimmed.lowercased()) }
+    private var clash: Bool { taken(row.slot).contains(trimmed.lowercased()) }
+
+    /// Moving keeps the settings that fit there (the daily list has photo or parent approval only).
+    private var section: Binding<String> {
+        Binding(get: { row.slot }, set: { row = row.moved(to: $0) })
+    }
+
+    /// A daily-list chore picked for certain weekdays goes in the evening routine, the usual time for
+    /// a one-night chore like the trash bins. The Routine picker can move it back.
+    private var weekdays: Binding<[Int]?> {
+        Binding(get: { row.weekdays }, set: { days in
+            if row.weekdays == nil, days != nil, row.isDaily, original.isDaily, original.weekdays == nil,
+               !taken("evening").contains(trimmed.lowercased()) {
+                row = row.moved(to: "evening")
+            }
+            row.weekdays = days
+        })
+    }
 
     private var photo: Binding<Bool> {
         Binding(get: { row.approval == "photo" },
@@ -724,6 +796,9 @@ private struct ChoreSettingsSheet: View {
             Form {
                 Section {
                     TextField("Chore", text: $row.title)
+                    Picker("Routine", selection: section) {
+                        ForEach(ChoreChart.sections, id: \.self) { Text(ChoreChart.sectionTitle($0)).tag($0) }
+                    }
                 } footer: {
                     if clash { Text("\(ChoreChart.sectionTitle(row.slot)) already has a chore called that.") }
                 }
@@ -750,7 +825,7 @@ private struct ChoreSettingsSheet: View {
                         Text(row.carry ? "Not done by the deadline: it moves to the next routine today and costs the late penalty once done."
                                        : "Not done by the deadline: it expires and counts as missed.")
                     }
-                    Section("Days") {
+                    Section {
                         ForEach(Routine.dayTypes, id: \.self) { d in
                             Toggle(Routine.dayTypeTitle(d), isOn: Binding(
                                 get: { row.dayTypes.contains(d) },
@@ -760,8 +835,26 @@ private struct ChoreSettingsSheet: View {
                                     row.dayTypes = Routine.dayTypes.filter { s.contains($0) }
                                 }))
                         }
+                        WeekdayCircles(days: weekdays)
+                    } header: {
+                        Text("Days")
+                    } footer: {
+                        Text(row.weekdays == nil
+                             ? "Tap days of the week to have it only on those days."
+                             : "\(Weekdays.title(row.weekdays)), when that day is a day type turned on above. A holiday on that day still counts if Holiday is on.")
+                    }
+                } else {
+                    Section {
+                        WeekdayCircles(days: weekdays)
+                    } header: {
+                        Text("Days")
+                    } footer: {
+                        Text(row.weekdays == nil
+                             ? "Tap days of the week to have it only on those days. Picking days moves it to the evening routine; you can change that under Routine."
+                             : "Only on the days picked.")
                     }
                 }
+                ReferencePhotoSection(photo: $row.refPhoto, showKids: $row.showRef, photoRequired: row.needsPhoto)
                 if row.mixed && !row.kids.isEmpty {
                     Section {
                         Label("The kids have this chore set up differently. Changing it here gives every ticked kid these settings.",

@@ -85,9 +85,13 @@ interface KidRow {
 export interface RoutineRow {
   kid_id: string; slot: Slot; day_type: DayType; start: string | null; before_bedtime: number | null; deadline: string | null; enabled: number;
 }
-interface ChoreRow { id: string; kid_id: string; title: string; slot: Slot | null; day_types: string; approval: Approval; carry: number; sort: number }
+interface ChoreRow {
+  id: string; kid_id: string; title: string; slot: Slot | null; day_types: string; approval: Approval; carry: number; sort: number;
+  weekdays: string | null; ref_photo: string | null; show_ref: number;
+}
 export interface SharedRow {
   id: string; title: string; slot: Slot; day_types: string; approval: Approval; carry: number; kid_ids: string; sort: number; created_at: string;
+  weekdays: string | null;
 }
 interface GateRow { kid_id: string; date: string; slot: Slot; status: string; carried_in: string; late: string; decided_by: string | null; closed_at: string | null }
 
@@ -114,7 +118,7 @@ export async function loadWorld(env: Env, settings: Settings, from: string, to: 
   const [kids, routines, chores, shared, swaps, overrides, noSchool] = await env.DB.batch([
     env.DB.prepare("SELECT id, name, bedtime_start, weekend_bedtime_start, day_pass_date, penalty_late, penalty_missed FROM kids"),
     env.DB.prepare("SELECT * FROM routines"),
-    env.DB.prepare("SELECT id, kid_id, title, slot, day_types, approval, carry, sort FROM chores WHERE active = 1 AND slot IS NOT NULL ORDER BY sort, created_at"),
+    env.DB.prepare("SELECT id, kid_id, title, slot, day_types, approval, carry, sort, weekdays, ref_photo, show_ref FROM chores WHERE active = 1 AND slot IS NOT NULL ORDER BY sort, created_at"),
     env.DB.prepare("SELECT * FROM shared_chores WHERE active = 1 ORDER BY sort, created_at"),
     env.DB.prepare("SELECT * FROM shared_swaps WHERE date >= ? AND date <= ?").bind(from, to),
     env.DB.prepare("SELECT * FROM day_overrides WHERE date >= ? AND date <= ?").bind(from, to),
@@ -162,17 +166,33 @@ export function sharedAssignee(w: World, s: SharedRow, date: string): string | n
   return kids[(((rotationWeek(date) + i) % n) + n) % n];
 }
 
-export interface ChoreDef { key: string; title: string; approval: Approval; carry: boolean; shared: boolean }
+export interface ChoreDef { key: string; title: string; approval: Approval; carry: boolean; shared: boolean; refPhoto?: string | null }
+
+/** Weekday picks: a JSON list of 0-6 (0 = Sunday), or null for every day. */
+export function weekdaysIn(x: unknown): number[] | null {
+  if (!Array.isArray(x)) return null;
+  const out = [0, 1, 2, 3, 4, 5, 6].filter((d) => x.includes(d));
+  return out.length && out.length < 7 ? out : null;
+}
+
+/** Whether a chore with these weekday picks is on for this date. */
+export function onWeekday(weekdays: string | null | undefined, date: string): boolean {
+  const days = parse<number[] | null>(weekdays ?? null, null);
+  return !Array.isArray(days) || !days.length || days.includes(weekday(date));
+}
+
+/** The kid sees a chore's reference photo only when a parent turned that on. */
+const refOut = (c: ChoreRow) => (c.show_ref && c.ref_photo ? c.ref_photo : null);
 
 /** A kid's own and rotated chores for one slot on one date (not counting carried ones). */
 function plannedChores(w: World, kidId: string, date: string, slot: Slot, dt: DayType): ChoreDef[] {
   const out: ChoreDef[] = [];
   for (const c of w.chores) {
-    if (c.kid_id !== kidId || c.slot !== slot || !parse<string[]>(c.day_types, []).includes(dt)) continue;
-    out.push({ key: c.id, title: c.title, approval: c.approval, carry: !!c.carry, shared: false });
+    if (c.kid_id !== kidId || c.slot !== slot || !parse<string[]>(c.day_types, []).includes(dt) || !onWeekday(c.weekdays, date)) continue;
+    out.push({ key: c.id, title: c.title, approval: c.approval, carry: !!c.carry, shared: false, refPhoto: refOut(c) });
   }
   for (const s of w.shared) {
-    if (s.slot !== slot || !parse<string[]>(s.day_types, []).includes(dt)) continue;
+    if (s.slot !== slot || !parse<string[]>(s.day_types, []).includes(dt) || !onWeekday(s.weekdays, date)) continue;
     if (sharedAssignee(w, s, date) !== kidId) continue;
     out.push({ key: `s:${s.id}`, title: s.title, approval: s.approval, carry: !!s.carry, shared: true });
   }
@@ -186,7 +206,7 @@ function choreByKey(w: World, key: string): ChoreDef | null {
     return s ? { key, title: s.title, approval: s.approval, carry: !!s.carry, shared: true } : null;
   }
   const c = w.chores.find((x) => x.id === key);
-  return c ? { key, title: c.title, approval: c.approval, carry: !!c.carry, shared: false } : null;
+  return c ? { key, title: c.title, approval: c.approval, carry: !!c.carry, shared: false, refPhoto: refOut(c) } : null;
 }
 
 export interface Window { kidId: string; date: string; slot: Slot; start: number; end: number; planned: ChoreDef[] }
@@ -288,7 +308,7 @@ export async function routineView(w: World, kidId: string, now = Date.now()) {
     if (status === "open" && now >= win.end) status = "closing";   // the minute job is about to close it
     return {
       slot: win.slot, title: SLOT_TITLES[win.slot], start: new Date(win.start).toISOString(), end: new Date(win.end).toISOString(),
-      status, chores: chores.map(({ key, title, approval, carry, shared, carried, late, done }) => ({ id: key, title, approval, carry, shared, carried, late, done })),
+      status, chores: chores.map(({ key, title, approval, carry, shared, carried, late, done, refPhoto }) => ({ id: key, title, approval, carry, shared, carried, late, done, refPhoto: refPhoto ?? null })),
       // The latest request for this gate, with its photos, so a parent can spot-check auto-approved ones.
       submission: sub ? { id: sub.id, status: sub.status, note: sub.note, decidedBy: sub.decided_by, items: parse<SubmitItem[]>(sub.items, []) } : null,
       empty: !chores.length,
@@ -336,6 +356,7 @@ export function familyRoutines(w: World, date: string) {
     week: rotationWeek(date),
     shared: w.shared.map((s) => ({
       id: s.id, title: s.title, slot: s.slot, dayTypes: parse<string[]>(s.day_types, []), approval: s.approval, carry: !!s.carry,
+      weekdays: parse<number[] | null>(s.weekdays, null),
       kidIds: parse<string[]>(s.kid_ids, []), today: sharedAssignee(w, s, date), swapped: w.swaps.has(`${date}|${s.id}`),
     })),
   };
