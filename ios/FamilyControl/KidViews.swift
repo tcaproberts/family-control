@@ -54,12 +54,20 @@ struct KidHomeView: View {
                         Label("+\(bonus) bonus minutes today!", systemImage: "star.fill")
                             .foregroundStyle(.yellow)
                     }
+                    if let earned = model.kidState?.anytime?.earnedMinutes, earned > 0 {
+                        Label("+\(earned) minutes earned from extra chores", systemImage: "sparkles")
+                            .foregroundStyle(.green)
+                    }
                 }
 
                 if let r = model.routine {
                     KidRoutineSections(routine: r, onCamera: { gateCameraFor = $0 })
                 } else {
                     dailyChores
+                }
+
+                if let anytime = model.kidState?.anytime, !anytime.chores.isEmpty {
+                    KidAnytimeSection(anytime: anytime)
                 }
 
                 if let err = model.lastError {
@@ -120,6 +128,53 @@ struct KidHomeView: View {
                     if model.busy { ProgressView() } else { Text("Send to a parent") }
                 }
                 .disabled(!model.readyToSend || model.busy)
+            }
+        }
+    }
+}
+
+/// Optional extra chores: never needed to unlock or to send chores to a parent. "I did it" asks a
+/// parent to approve the chore's minutes of screen time, once a day per chore.
+struct KidAnytimeSection: View {
+    let anytime: AnytimeDTO
+
+    var body: some View {
+        Section {
+            ForEach(anytime.chores) { chore in
+                AnytimeKidRow(chore: chore)
+            }
+        } header: {
+            Text("Anytime chores (optional)")
+        } footer: {
+            Text("Extra chores you can do whenever you like. They don't count toward unlocking. Tap “I did it” and a parent can approve it for more screen time.")
+        }
+    }
+}
+
+private struct AnytimeKidRow: View {
+    @EnvironmentObject var model: AppModel
+    let chore: AnytimeChoreDTO
+
+    var body: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(chore.title)
+                Text("+\(chore.minutes) min").font(.caption).foregroundStyle(.secondary)
+                if let t = chore.today, t.status == "sent_back" {
+                    Label(t.note ?? "Sent back. Take another look.", systemImage: "arrow.uturn.backward.circle.fill")
+                        .font(.caption).foregroundStyle(.orange)
+                }
+            }
+            Spacer()
+            switch chore.today?.status ?? "" {
+            case "pending":
+                Label("Waiting", systemImage: "hourglass").font(.subheadline).foregroundStyle(.blue)
+            case "approved":
+                Label("Earned", systemImage: "star.fill").font(.subheadline).foregroundStyle(.green)
+            default:
+                Button("I did it") { Task { await model.doAnytime(chore) } }
+                    .buttonStyle(.bordered)
+                    .disabled(model.busy)
             }
         }
     }

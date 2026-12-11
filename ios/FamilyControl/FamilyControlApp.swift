@@ -32,6 +32,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         let sendBack = UNNotificationAction(identifier: "SEND_BACK", title: "Send back", options: [.foreground])
         center.setNotificationCategories([
             UNNotificationCategory(identifier: "APPROVAL", actions: [approve, bonus, sendBack], intentIdentifiers: []),
+            UNNotificationCategory(identifier: "ANYTIME", actions: [approve, sendBack], intentIdentifiers: []),
         ])
         Task { @MainActor in
             if AppModel.shared.role != nil { AppModel.shared.registerForPush() }
@@ -71,6 +72,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         let model = await AppModel.shared
         await model.refresh()
         let action = response.actionIdentifier
+        // An anytime chore: Approve adds its minutes (Send back opens the app).
+        if let id = info["anytimeId"] as? String {
+            if action == "APPROVE" { await model.decideAnytime(id: id, approve: true) }
+            return
+        }
         // Works for the daily list and for routine requests (the server knows which).
         guard action == "APPROVE" || action == "APPROVE_BONUS", let id = info["submissionId"] as? String else { return }
         await model.decide(id: id, approve: true, bonus: action == "APPROVE_BONUS" ? AppModel.bonusMinutes : 0)

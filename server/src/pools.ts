@@ -5,7 +5,8 @@
  *   screens - the kid's iPad and Windows PC together, one shared count. Set with kids.screens_minutes.
  *
  * Each pool's allowance today = its daily minutes + approval bonuses and old "add time" (days.bonus_minutes,
- * both pools) + minutes a parent added to that pool only (days.phone_extra / days.screens_extra)
+ * both pools) + minutes earned from approved anytime chores (days.earned_minutes, both pools)
+ * + minutes a parent added to that pool only (days.phone_extra / days.screens_extra)
  * - late or missed chore penalties (days.penalty_minutes, both pools). Daily minutes 0 = no limit.
  *
  * Devices count their own minutes and report them (POST /api/kid/usage), one row per device per day.
@@ -35,6 +36,7 @@ export interface PoolsIn {
   phoneDaily: number | null;     // kids.daily_minutes
   screensDaily: number | null;   // kids.screens_minutes
   bonus: number;                 // days.bonus_minutes
+  earned?: number;               // days.earned_minutes: approved anytime chores
   penalty: number;               // days.penalty_minutes
   phoneExtra: number;            // days.phone_extra
   screensExtra: number;          // days.screens_extra
@@ -51,6 +53,7 @@ const latest = (rows: UsageRow[]) => rows.map((r) => r.at).filter((x): x is stri
 
 export function pools(x: PoolsIn) {
   const phoneDaily = clampDaily(x.phoneDaily), screensDaily = clampDaily(x.screensDaily);
+  const earned = x.earned ?? 0;
   const phoneRows = x.usage.filter((r) => r.kind === "phone");
   const ipadRows = x.usage.filter((r) => r.kind === "tablet");
   const pcRows = x.usage.filter((r) => r.kind === "pc");
@@ -60,11 +63,11 @@ export function pools(x: PoolsIn) {
   const phone = {
     dailyMinutes: phoneDaily,
     extraMinutes: x.phoneExtra,
-    allowance: allowanceOf(phoneDaily, x.bonus + x.phoneExtra - x.penalty),
+    allowance: allowanceOf(phoneDaily, x.bonus + earned + x.phoneExtra - x.penalty),
     usedMinutes: phoneUsed,
     usedAt: phoneRows.length ? latest(phoneRows) : (x.legacyUsedAt ?? null),
   };
-  const screensAllowance = allowanceOf(screensDaily, x.bonus + x.screensExtra - x.penalty);
+  const screensAllowance = allowanceOf(screensDaily, x.bonus + earned + x.screensExtra - x.penalty);
   const screens = {
     dailyMinutes: screensDaily,
     extraMinutes: x.screensExtra,
@@ -81,6 +84,7 @@ export function pools(x: PoolsIn) {
     // The phone pool at the top level, as before the split, for older apps.
     dailyMinutes: phone.dailyMinutes,
     bonusMinutes: x.bonus,
+    earnedMinutes: earned,
     penaltyMinutes: x.penalty,
     allowance: phone.allowance,
     usedMinutes: phone.usedMinutes,

@@ -19,6 +19,13 @@ p = pools({ ...base, bonus: 10, penalty: 15, phoneExtra: 30, screensExtra: 5 });
 assert.equal(p.phone.allowance, 120 + 10 - 15 + 30);
 assert.equal(p.screens.allowance, 60 + 10 - 15 + 5);
 
+// Minutes earned from anytime chores count in both pools, and penalties still come off.
+p = pools({ ...base, earned: 20, penalty: 5 });
+assert.equal(p.phone.allowance, 120 + 20 - 5);
+assert.equal(p.screens.allowance, 60 + 20 - 5);
+assert.equal(p.earnedMinutes, 20);
+assert.equal(pools(base).earnedMinutes, 0, "older callers send no earned minutes");
+
 // Phone minutes don't touch the PC and iPad pool; iPad and PC share one.
 p = pools({ ...base, usage: [
   { kind: "phone", minutes: 90, at },

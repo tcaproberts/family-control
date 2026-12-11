@@ -38,7 +38,7 @@ struct ParentHomeView: View {
                     Text("For sick days, trips, and special days: no chores needed today. Chores and limits come back tomorrow.")
                 }
 
-                if !model.pendingRequests.isEmpty || !model.pendingRoutineRequests.isEmpty {
+                if !model.pendingRequests.isEmpty || !model.pendingRoutineRequests.isEmpty || !model.pendingAnytime.isEmpty {
                     Section("Waiting for you") {
                         ForEach(model.pendingRequests, id: \.1.id) { kid, sub in
                             NavigationLink {
@@ -55,6 +55,9 @@ struct ParentHomeView: View {
                                 Label("\(kid.kid.name): \(gate.title.lowercased()) chores", systemImage: "bell.badge.fill")
                                     .foregroundStyle(.blue)
                             }
+                        }
+                        ForEach(model.pendingAnytime, id: \.1.id) { kid, req in
+                            AnytimeRequestRow(kidName: kid.kid.name, request: req)
                         }
                     }
                 }
@@ -406,6 +409,8 @@ struct KidDetailView: View {
 
                 ParentRoutineSection(view: v)
 
+                KidAnytimeChoresSection(view: v)
+
                 KidAppsSection(view: v)
 
                 Section {
@@ -460,6 +465,145 @@ struct KidDetailView: View {
 
     private func date(_ s: String) -> Date {
         Calendar.current.date(from: FamilyState.components(s) ?? DateComponents(hour: 20, minute: 30)) ?? .now
+    }
+}
+
+// MARK: - Anytime chores (optional extras that earn screen time)
+
+/// The section starts as one button, "Add anytime chores". Each chore has its own minutes, earned
+/// when a parent approves it. They show on the kid's devices but never count toward unlocking.
+struct KidAnytimeChoresSection: View {
+    @EnvironmentObject var model: AppModel
+    let view: KidView
+    @State private var open = false
+    @State private var adding = false
+
+    static let choices = [5, 10, 15, 20, 30, 45, 60]
+
+    var body: some View {
+        if let any = view.anytime {
+            if any.chores.isEmpty && !open {
+                Section {
+                    Button { open = true; adding = true } label: {
+                        Label("Add anytime chores", systemImage: "plus.circle.fill")
+                    }
+                    .sheet(isPresented: $adding) { AddAnytimeChoreSheet(kidId: view.id, kidName: view.kid.name) }
+                } footer: {
+                    Text("Optional extra chores \(view.kid.name) can do any time to earn more screen time. They aren't needed to unlock.")
+                }
+            } else {
+                Section {
+                    ForEach(any.chores) { c in
+                        Picker(selection: Binding(get: { c.minutes }, set: { m in Task { await model.setAnytimeMinutes(c, m) } })) {
+                            ForEach(Self.choices.contains(c.minutes) ? Self.choices : (Self.choices + [c.minutes]).sorted(), id: \.self) { m in
+                                Text("+\(m) min").tag(m)
+                            }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(c.title)
+                                if let t = c.today {
+                                    Text(Self.statusText(t)).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                    .onDelete { idx in
+                        let gone = idx.map { any.chores[$0] }
+                        Task { for c in gone { await model.deleteAnytime(c) } }
+                    }
+                    Button { adding = true } label: {
+                        Label("Add an anytime chore", systemImage: "plus")
+                    }
+                    .sheet(isPresented: $adding) { AddAnytimeChoreSheet(kidId: view.id, kidName: view.kid.name) }
+                    if any.earnedMinutes > 0 {
+                        LabeledContent("Earned today", value: "+\(any.earnedMinutes) min")
+                    }
+                } header: {
+                    Text("Anytime chores (optional)")
+                } footer: {
+                    Text("These show on \(view.kid.name)'s devices but aren't needed to unlock or to send chores for approval. When \(view.kid.name) taps “I did it”, you approve it here or from the notification, and its minutes add to both the phone and the PC and iPad time today. Each one can be earned once a day. Swipe left to remove one.")
+                }
+            }
+        }
+    }
+
+    static func statusText(_ t: AnytimeDoneDTO) -> String {
+        switch t.status {
+        case "pending": return "Done today, waiting for you"
+        case "approved": return "Earned today\(t.decidedBy.map { ", approved by \($0)" } ?? "")"
+        default: return "Sent back today"
+        }
+    }
+}
+
+private struct AddAnytimeChoreSheet: View {
+    @EnvironmentObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    let kidId: String
+    let kidName: String
+    @State private var title = ""
+    @State private var minutes = 15
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Chore, like Vacuum the car", text: $title)
+                    Picker("Earns", selection: $minutes) {
+                        ForEach(KidAnytimeChoresSection.choices, id: \.self) { m in Text("+\(m) min").tag(m) }
+                    }
+                } footer: {
+                    Text("\(kidName) earns these minutes of screen time when you approve it. It isn't needed to unlock.")
+                }
+            }
+            .navigationTitle("Anytime chore")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Add") {
+                        let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
+                        Task {
+                            await model.addAnytime(kidId: kidId, title: t, minutes: minutes)
+                            dismiss()
+                        }
+                    }
+                    .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+    }
+}
+
+/// An anytime chore waiting for a parent, in "Waiting for you": approve or send back in place.
+struct AnytimeRequestRow: View {
+    @EnvironmentObject var model: AppModel
+    let kidName: String
+    let request: AnytimeDoneDTO
+    @State private var askNote = false
+    @State private var note = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("\(kidName): \(request.title) (+\(request.minutes) min)", systemImage: "sparkles")
+                .foregroundStyle(.blue)
+            HStack {
+                Button { Task { await model.decideAnytime(id: request.id, approve: true) } } label: {
+                    Label("Approve", systemImage: "hand.thumbsup.fill")
+                }
+                .buttonStyle(.borderedProminent)
+                Button(role: .destructive) { askNote = true } label: {
+                    Label("Send back", systemImage: "arrow.uturn.backward")
+                }
+                .buttonStyle(.bordered)
+            }
+            .controlSize(.small)
+        }
+        .alert("Send back", isPresented: $askNote) {
+            TextField("What needs fixing?", text: $note)
+            Button("Send back") { Task { await model.decideAnytime(id: request.id, approve: false, note: note) } }
+            Button("Cancel", role: .cancel) {}
+        }
     }
 }
 
