@@ -860,8 +860,12 @@ struct SlotTimesView: View {
                     ForEach(Routine.dayTypes, id: \.self) { Text(Routine.dayTypeTitle($0)).tag($0) }
                 }
                 .pickerStyle(.segmented)
+            } header: {
+                if let r = model.family?.routines {
+                    Text("Today is a \(Routine.dayTypeTitle(r.dayType).lowercased())\(r.dayTypeSource == "override" ? " (set by you)" : "")")
+                }
             } footer: {
-                Text("Pick a day type, then set each kid's \(Routine.slotTitle(slot).lowercased()) routine for it. Screens lock at the start until that routine's chores are done.")
+                Text("Each kind of day has its own times. For each kid, turn on the \(Routine.slotTitle(slot).lowercased()) lock and pick when screens lock; they unlock when that routine's chores are done. Nothing changes until you tap Save.")
             }
             ForEach(kids) { k in
                 Section(k.kid.name) {
