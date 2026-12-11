@@ -19,7 +19,7 @@ class ShieldConfig: ShieldConfigurationDataSource {
         case .routine:
             let gate = StateStore.load().currentGate()?.title ?? "Routine"
             return ("\(gate) chores first", "Open Family Control, finish this routine's chores, and send them.", "checklist")
-        case .timeUp: return ("Screen time is up", "That's your screen time for today. Your apps unlock again tomorrow.", "hourglass")
+        case .timeUp: return (DailyTime.isTablet ? "PC and iPad time is up" : "Screen time is up", "That's your \(DailyTime.poolName) for today. Your apps unlock again tomorrow.", "hourglass")
         default: return ("Chores first", "Finish your chores in Family Control, then ask a parent to approve.", "checklist")
         }
     }

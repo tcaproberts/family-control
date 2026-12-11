@@ -51,16 +51,25 @@ sends no pushes, and devices change only when the app is opened.
 
 ## Screen time
 
-Once chores are done, the apps that lock stay open for a set number of minutes a day (60 unless a
-parent changes it on the kid's page, Screen time). Approval bonuses and "Add 15 minutes today" add to
-it; late or missed chore penalties take from it. When it's used up, those apps lock until the next
-morning. A Day Pass lifts the limit; bedtime, pauses, and routine gates still lock as before.
+Once chores are done, the apps that lock stay open for a set number of minutes a day, in two pools
+per kid (`server/src/pools.ts`), each set on the kid's page, Screen time:
+
+- **Phone**: the kid's iPhone (60 unless a parent changes it).
+- **PC and iPad**: the kid's iPad and Windows PC together, one shared count (60 unless changed).
+
+Approval bonuses add to both pools and late or missed chore penalties take from both. "Add 15 phone
+minutes" and "Add 15 PC and iPad minutes" add to one. When a pool is used up, those screens lock
+until the next morning. A Day Pass lifts both; bedtime, pauses, and routine gates still lock as before.
 
 The kid's iPhone or iPad counts the minutes itself (`ios/Shared/DailyTime.swift`): a DeviceActivity
 schedule over the whole day with an event every 5 minutes of use of the apps that lock, minus the
-always-allowed ones, so Loop and Dexcom are never counted or locked. Each device counts its own
-minutes. "Allow only chosen" mode can't be counted, so it has no limit, and Windows PCs aren't
-counted. The device reports what it used (`POST /api/kid/usage`) for the parent app.
+always-allowed ones, so Loop and Dexcom are never counted or locked. "Allow only chosen" mode can't
+be counted, so it has no limit. The PC agent counts the minutes the kid is signed in with the screen
+unlocked. Each device reports its minutes (`POST /api/kid/usage`, with `device`: phone, tablet, or
+pc). An iPad is told the shared allowance less the PC's minutes, and the PC agent gets the shared
+allowance and the iPad's minutes, so each locks on its own count, offline too. iPad minutes reach the
+server when the Family Control app runs (opened, or woken by a push), so the PC can run a little over
+between reports; when a PC report uses up the pool, the iPads get a push and lock.
 
 ## Health check
 

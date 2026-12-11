@@ -20,7 +20,29 @@ extension DeviceActivityName {
 /// a Day Pass lifts it.
 ///
 /// "Allow only chosen" mode can't be counted (it locks everything except a list), so it has no daily limit.
+///
+/// Two pools (server/src/pools.ts): an iPhone counts against the phone minutes; an iPad counts against
+/// the PC and iPad minutes, which it shares with the kid's Windows PC. The server tells an iPad its
+/// allowance less what the PC has used, so each device still only counts its own minutes.
 enum DailyTime {
+    /// Whether this is an iPad (the PC and iPad pool) rather than an iPhone. Read from the hardware
+    /// model, so it holds in the extensions and for an iPhone app running on an iPad.
+    static let isTablet: Bool = {
+        if let sim = ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] { return sim.hasPrefix("iPad") }
+        var info = utsname()
+        uname(&info)
+        let machine = withUnsafeBytes(of: &info.machine) { raw in
+            String(decoding: raw.prefix(while: { $0 != 0 }), as: UTF8.self)
+        }
+        return machine.hasPrefix("iPad")
+    }()
+
+    /// What the device reports with its minutes (POST /api/kid/usage).
+    static var deviceKind: String { isTablet ? "tablet" : "phone" }
+
+    /// The kid's words for this device's screen time.
+    static var poolName: String { isTablet ? "PC and iPad time" : "phone time" }
+
     static let step = 5                // minutes between events
     static let maxMinutes = 240        // the most the device counts (server: MAX_DAILY_MINUTES)
     private static let fingerprintKey = "dailyTimeFingerprint"

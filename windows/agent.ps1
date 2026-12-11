@@ -3,6 +3,8 @@
 #   locked   -> the kid's Windows account can't sign in, the helper locks his screen, and if he
 #               is still using the PC 2 minutes later (or closed the helper) he is signed out.
 #   unlocked -> the account is enabled again (only if this agent disabled it).
+# It also counts the minutes the kid uses the PC (signed in, screen not locked) and reports them:
+# the PC and the kid's iPad share one daily pool, and when it's used up the PC locks until tomorrow.
 # In "watch" mode it only writes the status and the helper shows what would happen.
 # Windows PowerShell 5.1. No family data lives in this file.
 
@@ -14,7 +16,7 @@ $MemoPath   = Join-Path $Dir 'memo.json'     # what the agent did: disabledByAge
 $StatusPath = Join-Path $Dir 'status.json'   # what the helper reads (no secrets; Users can read)
 $LogPath    = Join-Path $Dir 'agent.log'
 $GraceMinutes = 2
-$AgentVersion = '2026.12.10'     # sent with the health report; bump when agent.ps1 changes
+$AgentVersion = '2026.12.11'     # sent with the health report; bump when agent.ps1 changes
 $HealthEveryMinutes = 10
 
 function Log($msg) {
@@ -65,7 +67,7 @@ function Get-State($cfg) {
 # "chores due" that was in force, and start a new day locked for kids on the daily chore list.
 function Offline-Decision($pc) {
     $now = (Get-Date).ToUniversalTime()
-    $out = [ordered]@{ locked = $false; reason = $null; until = $null; message = ''; upcoming = $pc.upcoming; schedule = $pc.schedule; date = $pc.date; routinesOn = $pc.routinesOn }
+    $out = [ordered]@{ locked = $false; reason = $null; until = $null; message = ''; upcoming = $pc.upcoming; schedule = $pc.schedule; date = $pc.date; routinesOn = $pc.routinesOn; time = $pc.time }
     foreach ($w in @($pc.schedule)) {
         if ($w -and (Parse-Time $w.start) -le $now -and $now -lt (Parse-Time $w.end)) {
             $out.locked = $true; $out.reason = $w.reason; $out.until = $w.end
@@ -78,10 +80,68 @@ function Offline-Decision($pc) {
         $out.locked = $true; $out.reason = 'paused'; $out.until = $pc.until; $out.message = $pc.message; return $out
     }
     if ($pc.reason -eq 'choresDue') { $out.locked = $true; $out.reason = 'choresDue'; $out.message = $pc.message; return $out }
+    # Time up: Invoke-Once checks it again on this PC's own count, so only today's server answer counts here.
+    if ($pc.reason -eq 'timeUp' -and $pc.date -eq (Get-Date).ToString('yyyy-MM-dd')) { $out.locked = $true; $out.reason = 'timeUp'; $out.message = $pc.message; return $out }
     if (-not $pc.routinesOn -and $pc.date -ne (Get-Date).ToString('yyyy-MM-dd')) {
         $out.locked = $true; $out.reason = 'choresDue'; $out.message = 'New day: chores first. (The PC is offline.)'; return $out
     }
     return $out
+}
+
+# ---------- screen time (the PC and iPad pool) ----------
+
+# Count the time since the last check while the kid is using the PC: signed in, his screen not
+# locked, and the PC not locked by this agent. A gap of more than 2 minutes (PC asleep, agent not
+# running) isn't counted. Kept per local day in the memo.
+function Update-Usage($memo, $user) {
+    foreach ($n in 'usageDate', 'usageSeconds', 'usageAt', 'usageReported') {
+        if ($null -eq $memo.PSObject.Properties[$n]) { $memo | Add-Member -NotePropertyName $n -NotePropertyValue $null }
+    }
+    $now = Get-Date
+    $today = $now.ToString('yyyy-MM-dd')
+    if ($memo.usageDate -ne $today) { $memo.usageDate = $today; $memo.usageSeconds = 0; $memo.usageReported = $null }
+    $inUse = $false
+    if (-not $memo.lockedSince) {
+        foreach ($sid in (Get-KidSessions $user)) { if (-not (Test-ScreenLocked $sid)) { $inUse = $true } }
+    }
+    if ($inUse -and $memo.usageAt) {
+        $gap = ($now - [datetime]::Parse($memo.usageAt)).TotalSeconds
+        if ($gap -gt 0 -and $gap -le 120) { $memo.usageSeconds = [double]$memo.usageSeconds + $gap }
+    }
+    $memo.usageAt = $(if ($inUse) { $now.ToString('o') } else { $null })
+}
+
+function Get-UsedMinutes($memo) {
+    if ($memo.usageDate -ne (Get-Date).ToString('yyyy-MM-dd')) { return 0 }
+    return [int][math]::Floor([double]$memo.usageSeconds / 60)
+}
+
+# Tell the server this PC's minutes today, when they changed. Before asking for the state, so the
+# answer counts them.
+function Send-Usage($cfg, $memo) {
+    $m = Get-UsedMinutes $memo
+    $key = "$($memo.usageDate)|$m"
+    if ($memo.usageReported -eq $key) { return }
+    try {
+        $body = [ordered]@{ date = $memo.usageDate; minutes = $m; device = 'pc' }
+        Invoke-WebRequest -Uri ($cfg.server.TrimEnd('/') + '/api/kid/usage') -Method Post -UseBasicParsing -TimeoutSec 20 `
+            -ContentType 'application/json' -Body ($body | ConvertTo-Json) -Headers @{ Authorization = "Bearer $($cfg.token)" } | Out-Null
+        $memo.usageReported = $key
+    } catch { }
+}
+
+# Minutes left in the PC and iPad pool by this PC's own count, or $null with no limit (or a Day Pass).
+# On a new day before the server is heard from: the plain daily minutes.
+function Get-MinutesLeft($pc, $memo) {
+    $t = $pc.time
+    if (-not $t) { return $null }
+    $used = Get-UsedMinutes $memo
+    if ($pc.date -eq (Get-Date).ToString('yyyy-MM-dd')) {
+        if (-not $t.applies -or $null -eq $t.allowance) { return $null }
+        return [math]::Max(0, [int]$t.allowance - [int]$t.ipadMinutes - $used)
+    }
+    if (-not $t.daily -or [int]$t.daily -le 0) { return $null }
+    return [math]::Max(0, [int]$t.daily - $used)
 }
 
 # ---------- enforcing ----------
@@ -132,8 +192,10 @@ function Invoke-Once($cfg) {
     $memo = Read-Json $MemoPath
     if (-not $memo) { $memo = [pscustomobject]@{ disabledByAgent = $false; lockedSince = $null } }
     if ($null -eq $memo.PSObject.Properties['unauthorized']) { $memo | Add-Member -NotePropertyName unauthorized -NotePropertyValue 0 }
-    $s = Get-State $cfg
     $user = $cfg.user
+    Update-Usage $memo $user
+    Send-Usage $cfg $memo
+    $s = Get-State $cfg
     $enforce = ($cfg.mode -eq 'enforce')
     $admin = Test-IsAdmin $user
 
@@ -156,6 +218,14 @@ function Invoke-Once($cfg) {
 
     $pc = $s.pc
     $locked = [bool]($pc -and $pc.locked)
+    # Time up by this PC's own count (the server may not have its latest minutes, or is offline).
+    $left = $null
+    if ($pc) { $left = Get-MinutesLeft $pc $memo }
+    if (-not $locked -and $null -ne $left -and $left -le 0) {
+        $locked = $true
+        $pc = [pscustomobject]@{ locked = $true; reason = 'timeUp'; until = $null; upcoming = $pc.upcoming
+            message = "That's your PC and iPad time for today. The PC unlocks again tomorrow." }
+    }
     $now = Get-Date
     if ($locked) { if (-not $memo.lockedSince) { $memo.lockedSince = $now.ToString('o'); Log "locked: $($pc.reason) - $($pc.message)" } }
     elseif ($memo.lockedSince) { $memo.lockedSince = $null; Log 'unlocked' }
@@ -199,6 +269,7 @@ function Invoke-Once($cfg) {
     Write-Json $StatusPath ([ordered]@{
         helperRunning = $helperOk; updatedAt = $now.ToString('o'); user = $user; kid = $s.kid; mode = $cfg.mode; online = [bool]$s.online; admin = $admin
         locked = $locked; reason = $pc.reason; until = $pc.until; message = $pc.message; upcoming = $pc.upcoming
+        minutesLeft = $left; usedMinutes = (Get-UsedMinutes $memo)
     })
 }
 

@@ -333,16 +333,40 @@ struct KidView: Codable, Hashable, Identifiable {
     }
 }
 
-/// Standard screen time for one kid today (server/src/index.ts, screenTimeOut).
+/// Standard screen time for one kid today (server/src/pools.ts). The top-level numbers are the
+/// phone's; `screens` is the iPad and PC pool (nil from an older server).
 struct ScreenTimeDTO: Codable, Hashable {
     var dailyMinutes: Int       // 0 = no daily limit
-    var bonusMinutes: Int       // approval bonuses and minutes a parent added today
-    var penaltyMinutes: Int     // late or missed chores today
+    var bonusMinutes: Int       // approval bonuses (and time added by older apps) today, both pools
+    var penaltyMinutes: Int     // late or missed chores today, both pools
     var allowance: Int?         // today's minutes; nil = no limit
-    var usedMinutes: Int?       // as the kid's iPhone or iPad last reported
+    var usedMinutes: Int?       // as the kid's iPhone last reported
     var usedAt: String?
+    var phone: PhonePool?
+    var screens: ScreensPool?
 
     var minutesLeft: Int? { allowance.map { max(0, $0 - (usedMinutes ?? 0)) } }
+
+    struct PhonePool: Codable, Hashable {
+        var dailyMinutes: Int
+        var extraMinutes: Int   // added to the phone only today
+        var allowance: Int?
+        var usedMinutes: Int?
+        var usedAt: String?
+    }
+
+    /// The iPad and Windows PC together, one shared count.
+    struct ScreensPool: Codable, Hashable {
+        var dailyMinutes: Int
+        var extraMinutes: Int   // added to the PC and iPad only today
+        var allowance: Int?
+        var usedMinutes: Int?
+        var usedAt: String?
+        var ipadMinutes: Int
+        var pcMinutes: Int
+        var ipadAllowance: Int? // what an iPad enforces: the allowance less the PC's minutes
+        var minutesLeft: Int?
+    }
 }
 
 struct Settings: Codable, Hashable {

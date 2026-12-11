@@ -133,15 +133,20 @@ struct KidRow: View {
                 return ("Locks at \(at.formatted(date: .omitted, time: .shortened))", .orange)
             }
             if view.dayPass?.active == true { return ("Day Pass", .purple) }
-            // Today's screen time used up, as the kid's iPhone or iPad last reported.
-            let timeUp = view.screenTime?.minutesLeft == 0
+            // Today's screen time used up, as the kid's devices last reported: the phone, the PC and
+            // iPad pool, or both.
+            let phoneUp = view.screenTime?.minutesLeft == 0
+            let screensUp = view.screenTime?.screens?.minutesLeft == 0
+            let timeUp = phoneUp || screensUp
+            let upText = phoneUp && screensUp ? "Screen time up"
+                : phoneUp ? (view.screenTime?.screens == nil ? "Screen time up" : "Phone time up") : "PC and iPad time up"
             if let r = view.routine, r.on {
                 guard let g = r.gates.first(where: { $0.slot == r.current }) else {
-                    return timeUp ? ("Screen time up", .gray) : ("Unlocked", .green)
+                    return timeUp ? (upText, .gray) : ("Unlocked", .green)
                 }
                 return g.status == "pending" ? ("Waiting for you", .blue) : ("\(g.title) chores due", .red)
             }
-            if view.approved { return timeUp ? ("Screen time up", .gray) : ("Unlocked", .green) }
+            if view.approved { return timeUp ? (upText, .gray) : ("Unlocked", .green) }
             if view.submission?.status == "pending" { return ("Waiting for you", .blue) }
             if view.submission?.status == "sent_back" { return ("Sent back", .orange) }
             return ("Chores due", .red)
@@ -460,7 +465,8 @@ struct KidDetailView: View {
 
 // MARK: - Apps that lock, set from the parent phone
 
-/// Standard screen time: how long the apps that lock stay open each day once chores are done.
+/// Standard screen time: how long the apps that lock stay open each day once chores are done, in two
+/// pools: the phone, and the iPad and Windows PC together (server/src/pools.ts).
 struct KidScreenTimeSection: View {
     @EnvironmentObject var model: AppModel
     let view: KidView
@@ -470,41 +476,75 @@ struct KidScreenTimeSection: View {
     var body: some View {
         if let t = view.screenTime {
             Section {
-                Picker("Each day", selection: Binding(
-                    get: { t.dailyMinutes },
-                    set: { m in Task { await model.setDailyMinutes(kidId: view.id, m) } })) {
-                    ForEach(Self.choices.contains(t.dailyMinutes) ? Self.choices : (Self.choices + [t.dailyMinutes]).sorted(),
-                            id: \.self) { m in
-                        Text(m == 0 ? "No limit" : "\(m) min").tag(m)
-                    }
+                minutesPicker(t.screens == nil ? "Each day" : "Phone each day", t.dailyMinutes) { m in
+                    await model.setDailyMinutes(kidId: view.id, m)
                 }
                 if let allowance = t.allowance {
-                    LabeledContent("Today", value: "\(allowance) min")
-                    if t.bonusMinutes > 0 {
-                        LabeledContent("Bonus and added time", value: "+\(t.bonusMinutes) min")
+                    LabeledContent(t.screens == nil ? "Today" : "Phone today", value: "\(allowance) min")
+                    if let extra = t.phone?.extraMinutes, extra > 0 {
+                        LabeledContent("Added to the phone", value: "+\(extra) min")
                     }
-                    if t.penaltyMinutes > 0 {
-                        LabeledContent("Late or missed chores", value: "−\(t.penaltyMinutes) min")
+                    LabeledContent("Used", value: used(t.usedMinutes, t.usedAt))
+                }
+                if let s = t.screens {
+                    minutesPicker("PC and iPad each day", s.dailyMinutes) { m in
+                        await model.setScreensMinutes(kidId: view.id, m)
                     }
-                    LabeledContent("Used", value: used(t))
-                    Button("Add 15 minutes today") { Task { await model.addScreenTime(kidId: view.id, minutes: 15) } }
+                    if let allowance = s.allowance {
+                        LabeledContent("PC and iPad today", value: "\(allowance) min")
+                        if s.extraMinutes > 0 {
+                            LabeledContent("Added to the PC and iPad", value: "+\(s.extraMinutes) min")
+                        }
+                        LabeledContent("Used", value: screensUsed(s))
+                    }
+                }
+                if t.bonusMinutes > 0 {
+                    LabeledContent(t.screens == nil ? "Bonus and added time" : "Bonus (both)", value: "+\(t.bonusMinutes) min")
+                }
+                if t.penaltyMinutes > 0 {
+                    LabeledContent(t.screens == nil ? "Late or missed chores" : "Late or missed chores (both)", value: "−\(t.penaltyMinutes) min")
+                }
+                if t.allowance != nil {
+                    Button(t.screens == nil ? "Add 15 minutes today" : "Add 15 phone minutes today") {
+                        Task { await model.addScreenTime(kidId: view.id, minutes: 15, pool: "phone") }
+                    }
+                }
+                if t.screens?.allowance != nil {
+                    Button("Add 15 PC and iPad minutes today") {
+                        Task { await model.addScreenTime(kidId: view.id, minutes: 15, pool: "screens") }
+                    }
                 }
             } header: {
                 Text("Screen time")
             } footer: {
                 if view.apps?.lockMode == .allowOnlyChosen {
                     Text("\(view.kid.name)'s iPhone or iPad is set to “Allow only chosen”, which can't count screen time, so there's no daily limit there.")
-                } else {
+                } else if t.screens == nil {
                     Text("Once chores are done, the apps that lock stay open this long each day, counted on \(view.kid.name)'s iPhone or iPad. Then they lock until morning. Always-allowed apps like Loop and Dexcom are never counted or locked. A Day Pass lifts the limit. Windows PCs aren't counted.")
+                } else {
+                    Text("Once chores are done, the apps that lock stay open this long each day. The phone has its own minutes; the iPad and Windows PC share one count. When a count is used up, those screens lock until morning. Bonuses and late or missed chores count in both. Always-allowed apps like Loop and Dexcom are never counted or locked. A Day Pass lifts both limits.")
                 }
             }
         }
     }
 
-    private func used(_ t: ScreenTimeDTO) -> String {
-        guard let u = t.usedMinutes else { return "Nothing reported yet" }
-        guard let at = t.usedAt.flatMap(ISO.parse) else { return "\(u) min" }
+    private func minutesPicker(_ title: String, _ value: Int, set: @escaping (Int) async -> Void) -> some View {
+        Picker(title, selection: Binding(get: { value }, set: { m in Task { await set(m) } })) {
+            ForEach(Self.choices.contains(value) ? Self.choices : (Self.choices + [value]).sorted(), id: \.self) { m in
+                Text(m == 0 ? "No limit" : "\(m) min").tag(m)
+            }
+        }
+    }
+
+    private func used(_ minutes: Int?, _ at: String?) -> String {
+        guard let u = minutes else { return "Nothing reported yet" }
+        guard let at = at.flatMap(ISO.parse) else { return "\(u) min" }
         return "\(u) min at \(at.formatted(date: .omitted, time: .shortened))"
+    }
+
+    private func screensUsed(_ s: ScreenTimeDTO.ScreensPool) -> String {
+        guard s.usedMinutes != nil else { return "Nothing reported yet" }
+        return used(s.usedMinutes, s.usedAt) + " (iPad \(s.ipadMinutes), PC \(s.pcMinutes))"
     }
 }
 

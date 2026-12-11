@@ -82,6 +82,8 @@ export const DAYS = 24 * HOURS;
 export const PHONE_STALE_MS = 48 * HOURS;
 /** A PC agent asks every 15 seconds while the PC is on; a PC can sit switched off over a weekend. */
 export const PC_STALE_MS = 72 * HOURS;
+/** The first PC agent that counts the PC's minutes for the shared PC and iPad time (windows/agent.ps1). */
+export const PC_TIME_AGENT = "2026.12.11";
 /** TestFlight builds stop opening 90 days after upload. Warn two weeks ahead. */
 export const TESTFLIGHT_DAYS = 90;
 export const BUILD_WARN_MS = 14 * DAYS;
@@ -204,6 +206,10 @@ export function evaluate(h: HealthInput): RedItem[] {
       } else if (r.admin) {
         red.push({ ...base, key: `dev:${d.id}:admin`, title: `${who ?? "The kid"}'s Windows account on ${d.name} is an administrator`,
           detail: "The lock can't hold on an administrator account. Make it a Standard account (the installer offers to)." });
+      }
+      if (r.agentVersion < PC_TIME_AGENT) {
+        red.push({ ...base, key: `dev:${d.id}:agent-time`, title: `The Chores agent on ${d.name} needs an update to count PC time`,
+          detail: "PC and iPad time is shared, and this agent doesn't count the PC's minutes. On that PC, run the installer as admin and choose Update the agent." });
       }
       if (r.mode !== "enforce") {
         red.push({ ...base, key: `dev:${d.id}:testmode`, title: `${d.name} is in test mode`,

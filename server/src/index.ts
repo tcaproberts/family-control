@@ -5,6 +5,7 @@ import { reviewPhoto as reviewPhotoGemini, type PhotoVerdict } from "./gemini";
 import { reviewPhotoClaude } from "./claude";
 import * as R from "./routines";
 import { pcView } from "./pc";
+import { MAX_DAILY_MINUTES, deviceKindOf, pools, poolOf, type DeviceKind, type UsageRow } from "./pools";
 import * as H from "./health";
 
 export interface Env {
@@ -193,7 +194,7 @@ interface KidRow {
   day_pass_date: string | null; day_pass_skip_bedtime: number;
   lock_mode: string; apps_block: string | null; apps_allow: string | null; apps_updated_by: string | null; apps_updated_at: string | null;
   device_apps: string | null; device_clear_seq: number; penalty_late: number | null; penalty_missed: number | null;
-  never_lock_check: number; daily_minutes: number | null;
+  never_lock_check: number; daily_minutes: number | null; screens_minutes: number | null;
 }
 interface ChoreRow {
   id: string; kid_id: string; title: string; needs_photo: number; sort: number;
@@ -284,12 +285,13 @@ const MAX_LOCK_IN_MINUTES = 240;
 async function kidView(env: Env, kidId: string, w?: R.World) {
   const date = today(env);
   w ??= await world(env);
-  const [k, chores, day, sub] = await env.DB.batch([
+  const [k, chores, day, sub, use] = await env.DB.batch([
     env.DB.prepare("SELECT * FROM kids WHERE id = ?").bind(kidId),
     env.DB.prepare("SELECT * FROM chores WHERE kid_id = ? AND active = 1 ORDER BY sort, created_at").bind(kidId),
-    env.DB.prepare("SELECT approved, decided_by, bonus_minutes, penalty_minutes, used_minutes, used_at FROM days WHERE kid_id = ? AND date = ?").bind(kidId, date),
+    env.DB.prepare("SELECT approved, decided_by, bonus_minutes, penalty_minutes, used_minutes, used_at, phone_extra, screens_extra FROM days WHERE kid_id = ? AND date = ?").bind(kidId, date),
     // The old daily request. Routine requests show inside `routine`.
     env.DB.prepare("SELECT * FROM submissions WHERE kid_id = ? AND date = ? AND slot IS NULL ORDER BY created_at DESC LIMIT 1").bind(kidId, date),
+    env.DB.prepare("SELECT kind, minutes, at FROM device_usage WHERE kid_id = ? AND date = ?").bind(kidId, date),
   ]);
   const kid = k.results[0] as KidRow | undefined;
   if (!kid) return null;
@@ -317,35 +319,29 @@ async function kidView(env: Env, kidId: string, w?: R.World) {
     pause: pauseOut(kid),
     dayPass: dayPassOut(env, kid),
     bonusMinutes: d?.bonus_minutes ?? 0,
-    screenTime: screenTimeOut(kid, d),
+    screenTime: screenTimeOut(kid, d, use.results as unknown as UsageRow[]),
     apps: appsOut(kid),
   };
 }
 
 interface DayRow {
   approved: number; decided_by: string | null; bonus_minutes: number; penalty_minutes: number;
-  used_minutes: number | null; used_at: string | null;
+  used_minutes: number | null; used_at: string | null; phone_extra: number; screens_extra: number;
 }
 
-const MAX_DAILY_MINUTES = 240;   // the device counts up to 4 hours (ios/Shared/DailyTime.swift)
-
 /**
- * Standard screen time. Once chores are done, the apps that lock stay open for `dailyMinutes` a
- * day, counted on the kid's iPhone or iPad; then they lock until the next morning. Approval bonuses
- * add to today's allowance and late or missed chore penalties take from it. allowance null = no limit.
- * Day Pass lifts the limit on the device. PCs aren't counted.
+ * Standard screen time, in two pools (pools.ts): the phone, and the iPad and PC together. Once chores
+ * are done, the apps that lock stay open for each pool's minutes; then that pool locks until the next
+ * morning. Approval bonuses and penalties count in both pools. allowance null = no limit. A Day Pass
+ * lifts both. The top-level fields are the phone pool, as before the split.
  */
-function screenTimeOut(kid: KidRow, d: DayRow | undefined) {
-  const daily = Math.max(0, Math.min(MAX_DAILY_MINUTES, kid.daily_minutes ?? 0));
-  const bonus = d?.bonus_minutes ?? 0, penalty = d?.penalty_minutes ?? 0;
-  return {
-    dailyMinutes: daily,
-    bonusMinutes: bonus,
-    penaltyMinutes: penalty,
-    allowance: daily > 0 ? Math.max(0, Math.min(MAX_DAILY_MINUTES, daily + bonus - penalty)) : null,
-    usedMinutes: d?.used_minutes ?? null,
-    usedAt: d?.used_at ?? null,
-  };
+function screenTimeOut(kid: KidRow, d: DayRow | undefined, usage: UsageRow[]) {
+  return pools({
+    phoneDaily: kid.daily_minutes, screensDaily: kid.screens_minutes,
+    bonus: d?.bonus_minutes ?? 0, penalty: d?.penalty_minutes ?? 0,
+    phoneExtra: d?.phone_extra ?? 0, screensExtra: d?.screens_extra ?? 0,
+    usage, legacyUsed: d?.used_minutes ?? null, legacyUsedAt: d?.used_at ?? null,
+  });
 }
 
 async function familyView(env: Env) {
@@ -413,8 +409,12 @@ async function lockSnapshot(env: Env, kidId: string, maxWindows = 21): Promise<J
     reminders: v.kid.reminders,
     routine,
     // Standard screen time: d = the daily minutes (0 = no limit; used on a new day before the server
-    // is heard from), a = today's allowance with bonuses and penalties (null = no limit).
-    time: { d: v.screenTime.dailyMinutes, a: v.screenTime.allowance },
+    // is heard from), a = today's allowance with bonuses and penalties (null = no limit). These are
+    // the phone's; t is the same for an iPad, whose allowance leaves out what the PC has used.
+    time: {
+      d: v.screenTime.dailyMinutes, a: v.screenTime.allowance,
+      t: { d: v.screenTime.screens.dailyMinutes, a: v.screenTime.screens.ipadAllowance },
+    },
   };
 }
 
@@ -843,6 +843,8 @@ async function kidStateOut(env: Env, kidId: string): Promise<Response> {
     kid: { name: k.name, bedtime_start: k.bedtimeStart, bedtime_end: k.bedtimeEnd, weekend_bedtime_start: k.weekendBedtimeStart, weekend_bedtime_end: k.weekendBedtimeEnd },
     approved: v.approved, dayPass: v.dayPass, pause: v.pause, routine: v.routine,
     choresLeft: v.submission?.status === "pending" ? 0 : v.chores.length,
+    time: { daily: v.screenTime.screens.dailyMinutes, allowance: v.screenTime.screens.allowance,
+            ipadMinutes: v.screenTime.screens.ipadMinutes, pcMinutes: v.screenTime.screens.pcMinutes },
   });
   return json({ ...v, pc, serverTime: nowIso(), settings: await readSettings(env) });
 }
@@ -878,19 +880,33 @@ async function kidRoutes(req: Request, env: Env, ctx: ExecutionContext, dev: Dev
     return json({ ok: true });
   }
 
-  // How many minutes of standard screen time this device has used today: { date, minutes }.
-  // Shown to parents. The device enforces the limit itself; this changes no lock.
+  // How many minutes of standard screen time this device has used today: { date, minutes, device }.
+  // device = phone | tablet | pc (older builds send none: the health report's model decides).
+  // iPhones and iPads enforce their own count; the PC agent locks on the shared PC and iPad pool,
+  // and when a PC report uses up that pool, the kid's iPads hear about it in a push.
   if (path === "/api/kid/usage" && m === "POST") {
     const b = await body(req);
     const date = today(env);
     if (b.date !== date) return json({ ok: true, ignored: true });   // an old day's count
     const minutes = typeof b.minutes === "number" && Number.isFinite(b.minutes) ? Math.max(0, Math.min(1440, Math.round(b.minutes))) : null;
     if (minutes == null) return fail(400, "minutes must be a number");
+    const row = await env.DB.prepare("SELECT platform, report FROM devices WHERE token_hash = ?").bind(dev.tokenHash)
+      .first<{ platform: string | null; report: string | null }>();
+    let model: string | null = null;
+    try { model = row?.report ? (JSON.parse(row.report).model ?? null) : null; } catch { /* no model */ }
+    const kind: DeviceKind = deviceKindOf(b.device, row?.platform ?? null, model);
+    const before = kind === "pc" ? (await kidView(env, kidId))?.screenTime.screens.minutesLeft : undefined;
     await env.DB.prepare(
-      "INSERT INTO days (kid_id, date, approved, used_minutes, used_at) VALUES (?, ?, 0, ?, ?) " +
-      "ON CONFLICT(kid_id, date) DO UPDATE SET used_minutes = MAX(COALESCE(used_minutes, 0), excluded.used_minutes), used_at = excluded.used_at",
-    ).bind(kidId, date, minutes, nowIso()).run();
-    return json({ ok: true });
+      "INSERT INTO device_usage (token_hash, kid_id, date, kind, minutes, at) VALUES (?, ?, ?, ?, ?, ?) " +
+      "ON CONFLICT(token_hash, date) DO UPDATE SET kind = excluded.kind, minutes = MAX(minutes, excluded.minutes), at = excluded.at",
+    ).bind(dev.tokenHash, kidId, date, kind, minutes, nowIso()).run();
+    if (kind === "pc" && before != null && before > 0) {
+      const v = await kidView(env, kidId);
+      if (v && v.screenTime.screens.minutesLeft === 0 && !v.dayPass.active) {
+        ctx.waitUntil(notifyKid(env, kidId, "PC and iPad time is up", "That's your PC and iPad time for today. They unlock again tomorrow."));
+      }
+    }
+    return json({ ok: true, pool: poolOf(kind) });
   }
 
   if (path === "/api/kid/photo" && m === "POST") {
@@ -1256,9 +1272,13 @@ async function parentRoutes(req: Request, env: Env, ctx: ExecutionContext, dev: 
       const list = b.reminders.map((r) => str(r, 80)).filter(Boolean).slice(0, 12);
       await env.DB.prepare("UPDATE kids SET reminders = ? WHERE id = ?").bind(JSON.stringify(list), mm[1]).run();
     }
-    // Standard screen time a day, once chores are done. 0 = no daily limit.
+    // Standard screen time a day, once chores are done: dailyMinutes = the phone, screensMinutes =
+    // the iPad and PC together. 0 = no daily limit.
     if (typeof b.dailyMinutes === "number" && b.dailyMinutes >= 0 && b.dailyMinutes <= MAX_DAILY_MINUTES) {
       await env.DB.prepare("UPDATE kids SET daily_minutes = ? WHERE id = ?").bind(Math.round(b.dailyMinutes), mm[1]).run();
+    }
+    if (typeof b.screensMinutes === "number" && b.screensMinutes >= 0 && b.screensMinutes <= MAX_DAILY_MINUTES) {
+      await env.DB.prepare("UPDATE kids SET screens_minutes = ? WHERE id = ?").bind(Math.round(b.screensMinutes), mm[1]).run();
     }
     // Health check: warn when this kid's iPhone or iPad has nothing on its never-lock list.
     if (typeof b.neverLockCheck === "boolean") {
@@ -1267,10 +1287,13 @@ async function parentRoutes(req: Request, env: Env, ctx: ExecutionContext, dev: 
     // Only the health warning changed: nothing on the kid's devices changes, so no push to them.
     if (Object.keys(b).some((k) => k !== "neverLockCheck")) {
       const only = (k: string) => Object.keys(b).every((x) => x === k || x === "neverLockCheck");
-      ctx.waitUntil(only("dailyMinutes")
-        ? notifyKid(env, mm[1], "Screen time updated", typeof b.dailyMinutes === "number" && b.dailyMinutes > 0
-          ? `You get ${Math.round(b.dailyMinutes)} minutes a day once your chores are done.` : "No daily screen time limit now.")
-        : notifyKid(env, mm[1], "Schedule updated", "Your bedtime settings changed."));
+      const mins = (x: unknown, what: string) => typeof x === "number" && x > 0
+        ? `You get ${Math.round(x)} ${what} minutes a day once your chores are done.` : `No daily ${what} time limit now.`;
+      ctx.waitUntil(only("dailyMinutes") ? notifyKid(env, mm[1], "Screen time updated", mins(b.dailyMinutes, "phone"))
+        : only("screensMinutes") ? notifyKid(env, mm[1], "Screen time updated", mins(b.screensMinutes, "PC and iPad"))
+        : Object.keys(b).every((x) => ["dailyMinutes", "screensMinutes", "neverLockCheck"].includes(x))
+          ? notifyKid(env, mm[1], "Screen time updated", "Your daily screen time changed.")
+          : notifyKid(env, mm[1], "Schedule updated", "Your bedtime settings changed."));
     }
     return json(await kidView(env, mm[1]));
   }
@@ -1299,8 +1322,8 @@ async function parentRoutes(req: Request, env: Env, ctx: ExecutionContext, dev: 
     return json(await kidView(env, mm[1]));
   }
 
-  // Add minutes to a kid's screen time today: { minutes } (1 to 120). Stored with the approval bonus,
-  // so it ends with the day.
+  // Add minutes to a kid's screen time today: { minutes, pool } (1 to 120). pool = phone | screens,
+  // or both when left out (older apps). Ends with the day.
   mm = path.match(/^\/api\/kids\/([A-Za-z0-9_-]+)\/time$/);
   if (mm && m === "POST") {
     const b = await body(req);
@@ -1308,11 +1331,14 @@ async function parentRoutes(req: Request, env: Env, ctx: ExecutionContext, dev: 
     if (!kid) return fail(404, "kid not found");
     const minutes = typeof b.minutes === "number" ? Math.round(b.minutes) : 0;
     if (minutes < 1 || minutes > 120) return fail(400, "minutes must be 1 to 120");
+    if (b.pool !== undefined && b.pool !== "phone" && b.pool !== "screens") return fail(400, "pool must be phone or screens");
+    const col = b.pool === "phone" ? "phone_extra" : b.pool === "screens" ? "screens_extra" : "bonus_minutes";
     await env.DB.prepare(
-      "INSERT INTO days (kid_id, date, approved, bonus_minutes) VALUES (?, ?, 0, ?) " +
-      "ON CONFLICT(kid_id, date) DO UPDATE SET bonus_minutes = bonus_minutes + excluded.bonus_minutes",
+      `INSERT INTO days (kid_id, date, approved, ${col}) VALUES (?, ?, 0, ?) ` +
+      `ON CONFLICT(kid_id, date) DO UPDATE SET ${col} = ${col} + excluded.${col}`,
     ).bind(mm[1], today(env), minutes).run();
-    ctx.waitUntil(notifyKid(env, mm[1], "More screen time", `${dev.name} added ${minutes} minutes for today.`));
+    const where = b.pool === "phone" ? " of phone time" : b.pool === "screens" ? " of PC and iPad time" : "";
+    ctx.waitUntil(notifyKid(env, mm[1], "More screen time", `${dev.name} added ${minutes} minutes${where} for today.`));
     return json(await kidView(env, mm[1]));
   }
 

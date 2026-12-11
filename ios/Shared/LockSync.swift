@@ -30,6 +30,19 @@ struct ServerLock {
     struct Time {
         var daily: Int          // minutes a day once chores are done; 0 = no limit
         var allowance: Int?     // today's minutes with bonuses and penalties; nil = no limit
+        /// The same for an iPad (the PC and iPad pool, less the PC's minutes). nil = older server: use the above.
+        var tablet: Pool? = nil
+
+        struct Pool {
+            var daily: Int
+            var allowance: Int?
+        }
+
+        /// The numbers for this device: an iPad's own pool when the server sent one.
+        var forThisDevice: Pool {
+            if DailyTime.isTablet, let tablet { return tablet }
+            return Pool(daily: daily, allowance: allowance)
+        }
     }
 
     var date: String
@@ -73,8 +86,13 @@ struct PushLock: Codable {
         var partial: Bool?
     }
     struct Time: Codable {
-        var d: Int       // daily minutes, 0 = no limit
-        var a: Int?      // today's allowance, nil = no limit
+        var d: Int       // daily minutes, 0 = no limit (the phone)
+        var a: Int?      // today's allowance, nil = no limit (the phone)
+        var t: Tablet?   // an iPad's: the PC and iPad pool, less the PC's minutes
+        struct Tablet: Codable {
+            var d: Int
+            var a: Int?
+        }
     }
 
     var v: Int?
@@ -115,7 +133,10 @@ struct PushLock: Codable {
                     },
                     partial: r.partial == true)
             },
-            time: time.map { ServerLock.Time(daily: $0.d, allowance: $0.a) })
+            time: time.map { t in
+                ServerLock.Time(daily: t.d, allowance: t.a,
+                                tablet: t.t.map { ServerLock.Time.Pool(daily: $0.d, allowance: $0.a) })
+            })
     }
 }
 
@@ -208,7 +229,8 @@ enum LockSync {
         }
 
         // Standard screen time: the daily minutes and today's allowance. The device counts the minutes.
-        if let t = lock.time {
+        if let time = lock.time {
+            let t = time.forThisDevice
             s.dailyMinutes = t.daily
             s.timeAllowance = t.allowance
             s.timeDate = lock.date

@@ -53,6 +53,12 @@ while ($true) {
 
         # Warnings: bedtime 15 minutes ahead, everything 1 minute ahead, routine gates 5 minutes ahead.
         if (-not $s.locked) {
+            # PC and iPad time (shared with the iPad): once a day, with 5 minutes or less left.
+            $timeKey = 'time|' + (Get-Date).ToString('yyyy-MM-dd')
+            if ($null -ne $s.minutesLeft -and $s.minutesLeft -gt 0 -and $s.minutesLeft -le 5 -and -not $warned[$timeKey]) {
+                $warned[$timeKey] = $true
+                Notify ($prefix + "$($s.minutesLeft) minute" + $(if ($s.minutesLeft -ne 1) { 's' } else { '' }) + ' of PC and iPad time left') 'Save your game and start wrapping up.'
+            }
             foreach ($u in @($s.upcoming)) {
                 if (-not $u -or -not $u.at) { continue }
                 $mins = Minutes-Until $u.at
