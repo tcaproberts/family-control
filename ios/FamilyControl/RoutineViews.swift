@@ -348,8 +348,36 @@ struct RoutineTimesControls: View {
         })
     }
 
+    /// One line saying what this routine does, shown under the switch: "Off: no morning lock" or "6:15 AM, done by 7:15 AM".
+    private var summary: String {
+        let name = Routine.slotTitle(slot).lowercased()
+        guard let i = index, routines[i].enabled else { return "Off: no \(name) lock" }
+        let r = routines[i]
+        let start: String
+        if let s = r.start { start = "Locks at \(Self.clock(s))" }
+        else {
+            let m = r.beforeBedtime ?? 180
+            start = "Locks \(m / 60)h\(m % 60 == 0 ? "" : " \(m % 60)m") before bedtime"
+        }
+        if let d = r.deadline { return "\(start), done by \(Self.clock(d))" }
+        return "\(start) until chores are done"
+    }
+
+    /// "06:15" → "6:15 AM" in the phone's own format.
+    static func clock(_ hhmm: String) -> String {
+        guard let c = FamilyState.components(hhmm), let d = Calendar.current.date(from: c) else { return hhmm }
+        return d.formatted(date: .omitted, time: .shortened)
+    }
+
     var body: some View {
-        Toggle("On \(Routine.dayTypeTitle(dayType).lowercased())s", isOn: on)
+        Toggle(isOn: on) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(Routine.slotTitle(slot)) lock")
+                Text(summary)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        }
         if on.wrappedValue {
             if slot == "evening" {
                 Toggle("Start before bedtime", isOn: anchored)
@@ -358,11 +386,11 @@ struct RoutineTimesControls: View {
                 Stepper("\(beforeBedtime.wrappedValue / 60)h \(beforeBedtime.wrappedValue % 60)m before bedtime",
                         value: beforeBedtime, in: 30...360, step: 15)
             } else {
-                DatePicker("Starts", selection: time(\.start, "07:00"), displayedComponents: .hourAndMinute)
+                DatePicker("Screens lock at", selection: time(\.start, "07:00"), displayedComponents: .hourAndMinute)
             }
             Toggle("Deadline", isOn: hasDeadline)
             if hasDeadline.wrappedValue {
-                DatePicker("Closes", selection: time(\.deadline, "07:15"), displayedComponents: .hourAndMinute)
+                DatePicker("Chores due by", selection: time(\.deadline, "07:15"), displayedComponents: .hourAndMinute)
             }
         }
     }
