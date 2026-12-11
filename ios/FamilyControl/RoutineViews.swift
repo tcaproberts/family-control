@@ -159,9 +159,9 @@ struct ParentRoutineSection: View {
                     .foregroundStyle(.secondary)
             }
             NavigationLink {
-                RoutinesEditorView(kidId: view.id)
+                ChoreChartView()
             } label: {
-                Label("Routine times and chores", systemImage: "calendar.badge.clock")
+                Label("Chores, routine times, and reminders", systemImage: "tablecells")
             }
         } header: {
             Text("Routines today · \(Routine.dayTypeTitle(view.routine?.dayType ?? model.family?.routines?.dayType ?? "school"))")
@@ -294,87 +294,14 @@ struct GateDetailView: View {
     }
 }
 
-// MARK: - Parent: routine times and chores for one kid
+// MARK: - Parent: one routine's times for one kid and day type (used by the chore chart)
 
-struct RoutinesEditorView: View {
-    @EnvironmentObject var model: AppModel
-    let kidId: String
-    @State private var dayType = "school"
-    @State private var routines: [RoutineConfigDTO] = []
-    @State private var loaded = false
-    @State private var addingFor: String?
-    @State private var familyPenalties = true
-    @State private var late = 15
-    @State private var missed = 30
-
-    private var kid: KidView? { model.family?.kids.first { $0.id == kidId } }
-
-    var body: some View {
-        Form {
-            Section {
-                Picker("Day type", selection: $dayType) {
-                    ForEach(Routine.dayTypes, id: \.self) { Text(Routine.dayTypeTitle($0)).tag($0) }
-                }
-                .pickerStyle(.segmented)
-            } footer: {
-                Text("Each day type has its own times. Holidays come from the no-school calendar in Settings, or from the Today menu on the home screen.")
-            }
-
-            ForEach(Routine.slots, id: \.self) { slot in
-                RoutineSlotSection(slot: slot, dayType: dayType, routines: $routines,
-                                   chores: (kid?.routineChores ?? []).filter { $0.slot == slot && ($0.dayTypes ?? Routine.dayTypes).contains(dayType) },
-                                   onAdd: { addingFor = slot })
-            }
-
-            Section {
-                ActionButton(title: "Save times", systemImage: "checkmark") {
-                    Task { await model.setRoutines(kidId: kidId, routines) }
-                }
-            } footer: {
-                Text("Pause and Bedtime always win over a routine. Shared chores like dishes and trash are set up once for everyone, from the Today menu on the home screen.")
-            }
-
-            Section {
-                Toggle("Use the family amounts", isOn: $familyPenalties)
-                if !familyPenalties {
-                    Stepper("Late: \(late) min", value: $late, in: 0...120, step: 5)
-                    Stepper("Missed: \(missed) min", value: $missed, in: 0...120, step: 5)
-                }
-                ActionButton(title: "Save penalties", systemImage: "minus.circle", prominent: false) {
-                    Task { await model.setPenalties(kidId: kidId, late: familyPenalties ? nil : late, missed: familyPenalties ? nil : missed) }
-                }
-            } header: {
-                Text("Penalties for \(kid?.kid.name ?? "this kid")")
-            } footer: {
-                Text("Screen time taken off the day when a chore is done at a later routine (late) or never done (missed). It never goes below zero.")
-            }
-        }
-        .navigationTitle("\(kid?.kid.name ?? "Kid")'s routines")
-        .onAppear {
-            guard !loaded else { return }
-            loaded = true
-            routines = kid?.routines ?? []
-            if let today = kid?.routine?.dayType ?? model.family?.routines?.dayType { dayType = today }
-            let p = kid?.penalties
-            familyPenalties = p?.late == nil && p?.missed == nil
-            late = p?.late ?? model.family?.settings.penaltyLateMinutes ?? 15
-            missed = p?.missed ?? model.family?.settings.penaltyMissedMinutes ?? 30
-        }
-        .sheet(item: Binding(get: { addingFor.map { SlotRef(slot: $0) } }, set: { addingFor = $0?.slot })) { ref in
-            NewRoutineChoreSheet(kidId: kidId, slot: ref.slot, dayType: dayType)
-        }
-    }
-}
-
-private struct SlotRef: Identifiable { let slot: String; var id: String { slot } }
-
-private struct RoutineSlotSection: View {
-    @EnvironmentObject var model: AppModel
+/// On/off, start (or minutes before bedtime for the evening), and deadline for one routine.
+/// Rows only: the caller wraps them in a Section.
+struct RoutineTimesControls: View {
     let slot: String
     let dayType: String
     @Binding var routines: [RoutineConfigDTO]
-    let chores: [ChoreDTO]
-    let onAdd: () -> Void
 
     private var index: Int? { routines.firstIndex { $0.slot == slot && $0.dayType == dayType } }
 
@@ -422,90 +349,21 @@ private struct RoutineSlotSection: View {
     }
 
     var body: some View {
-        Section {
-            Toggle("On \(Routine.dayTypeTitle(dayType).lowercased())s", isOn: on)
-            if on.wrappedValue {
-                if slot == "evening" {
-                    Toggle("Start before bedtime", isOn: anchored)
-                }
-                if anchored.wrappedValue {
-                    Stepper("\(beforeBedtime.wrappedValue / 60)h \(beforeBedtime.wrappedValue % 60)m before bedtime",
-                            value: beforeBedtime, in: 30...360, step: 15)
-                } else {
-                    DatePicker("Starts", selection: time(\.start, "07:00"), displayedComponents: .hourAndMinute)
-                }
-                Toggle("Deadline", isOn: hasDeadline)
-                if hasDeadline.wrappedValue {
-                    DatePicker("Closes", selection: time(\.deadline, "07:15"), displayedComponents: .hourAndMinute)
-                }
+        Toggle("On \(Routine.dayTypeTitle(dayType).lowercased())s", isOn: on)
+        if on.wrappedValue {
+            if slot == "evening" {
+                Toggle("Start before bedtime", isOn: anchored)
             }
-            ForEach(chores) { c in
-                NavigationLink {
-                    RoutineChoreEditor(choreId: c.id)
-                } label: {
-                    VStack(alignment: .leading) {
-                        Text(c.title)
-                        Text("\(Routine.approvalTitle(c.approval ?? "parent")) · \(c.carry == false ? "expires" : "carries forward")")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                }
+            if anchored.wrappedValue {
+                Stepper("\(beforeBedtime.wrappedValue / 60)h \(beforeBedtime.wrappedValue % 60)m before bedtime",
+                        value: beforeBedtime, in: 30...360, step: 15)
+            } else {
+                DatePicker("Starts", selection: time(\.start, "07:00"), displayedComponents: .hourAndMinute)
             }
-            .onDelete { idx in for i in idx { Task { await model.deleteChore(chores[i]) } } }
-            Button(action: onAdd) { Label("Add a chore", systemImage: "plus") }
-        } header: {
-            Text(Routine.slotTitle(slot))
-        } footer: {
-            if on.wrappedValue && !hasDeadline.wrappedValue {
-                Text("No deadline: open until the next routine starts, or bedtime.")
-            } else if on.wrappedValue && slot == "morning" && dayType == "school" {
-                Text("On school days the phone opens at the deadline. Unfinished chores that carry forward move to after school.")
+            Toggle("Deadline", isOn: hasDeadline)
+            if hasDeadline.wrappedValue {
+                DatePicker("Closes", selection: time(\.deadline, "07:15"), displayedComponents: .hourAndMinute)
             }
-        }
-    }
-}
-
-struct NewRoutineChoreSheet: View {
-    @EnvironmentObject var model: AppModel
-    @Environment(\.dismiss) private var dismiss
-    let kidId: String
-    let slot: String
-    let dayType: String
-    @State private var title = ""
-    @State private var approval = "self"
-    @State private var carry = true
-    @State private var dayTypes: Set<String> = []
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    let picks = (model.family?.settings ?? Settings(photoProof: false, aiMode: "off", aiWaitMinutes: 15)).choresToPick
-                    if !picks.isEmpty {
-                        Picker("Standard chore", selection: $title) {
-                            Text("Choose…").tag("")
-                            ForEach(picks, id: \.self) { Text($0).tag($0) }
-                        }
-                    }
-                    TextField("Or type a chore", text: $title)
-                }
-                RoutineChoreOptions(approval: $approval, carry: $carry, dayTypes: $dayTypes)
-            }
-            .navigationTitle("\(Routine.slotTitle(slot)) chore")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Add") {
-                        let t = title.trimmingCharacters(in: .whitespaces)
-                        Task {
-                            await model.addRoutineChore(kidId: kidId, title: t, slot: slot, approval: approval, carry: carry,
-                                                        dayTypes: Routine.dayTypes.filter { dayTypes.contains($0) })
-                            dismiss()
-                        }
-                    }
-                    .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty || dayTypes.isEmpty)
-                }
-            }
-            .onAppear { if dayTypes.isEmpty { dayTypes = [dayType] } }
         }
     }
 }
@@ -534,47 +392,6 @@ struct RoutineChoreOptions: View {
                     get: { dayTypes.contains(d) },
                     set: { if $0 { dayTypes.insert(d) } else { dayTypes.remove(d) } }))
             }
-        }
-    }
-}
-
-struct RoutineChoreEditor: View {
-    @EnvironmentObject var model: AppModel
-    @Environment(\.dismiss) private var dismiss
-    let choreId: String
-    @State private var approval = "parent"
-    @State private var carry = true
-    @State private var dayTypes: Set<String> = []
-    @State private var loaded = false
-
-    private var chore: ChoreDTO? { model.family?.kids.lazy.compactMap { $0.routineChores?.first { $0.id == choreId } }.first }
-
-    var body: some View {
-        Form {
-            RoutineChoreOptions(approval: $approval, carry: $carry, dayTypes: $dayTypes)
-            Section {
-                ActionButton(title: "Save", systemImage: "checkmark") {
-                    guard let c = chore else { return }
-                    Task {
-                        await model.updateRoutineChore(c, approval: approval, carry: carry,
-                                                       dayTypes: Routine.dayTypes.filter { dayTypes.contains($0) })
-                        dismiss()
-                    }
-                }
-                .disabled(dayTypes.isEmpty)
-                Button("Delete chore", role: .destructive) {
-                    guard let c = chore else { return }
-                    Task { await model.deleteChore(c); dismiss() }
-                }
-            }
-        }
-        .navigationTitle(chore?.title ?? "Chore")
-        .onAppear {
-            guard !loaded, let c = chore else { return }
-            loaded = true
-            approval = c.approval ?? "parent"
-            carry = c.carry ?? true
-            dayTypes = Set(c.dayTypes ?? Routine.dayTypes)
         }
     }
 }

@@ -346,17 +346,12 @@ struct RequestView: View {
 struct KidDetailView: View {
     @EnvironmentObject var model: AppModel
     let kidId: String
-    @State private var newChore = ""
-    @State private var newNeedsPhoto = false
-    @State private var lockUntilDone = true
     @State private var bedStart = Date()
     @State private var bedEnd = Date()
     @State private var weekendDifferent = false
     @State private var wkStart = Date()
     @State private var wkEnd = Date()
     @State private var code: CodeResponse?
-    @State private var reminders: [String] = []
-    @State private var newReminder = ""
 
     private var view: KidView? { model.family?.kids.first { $0.id == kidId } }
 
@@ -405,62 +400,6 @@ struct KidDetailView: View {
 
                 KidAppsSection(view: v)
 
-                // Routine kids use the routine chores instead of the daily list.
-                if v.routine?.on != true {
-                    Section {
-                        ForEach(v.chores) { chore in
-                            Toggle(isOn: Binding(
-                                get: { chore.needsPhoto },
-                                set: { on in Task { await model.setNeedsPhoto(chore, on) } }
-                            )) {
-                                VStack(alignment: .leading) {
-                                    Text(chore.title)
-                                    Text(chore.needsPhoto ? "Photo needed" : "No photo").font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                        .onDelete { idx in
-                            for i in idx { Task { await model.deleteChore(v.chores[i]) } }
-                        }
-                    } header: {
-                        Text("Chores")
-                    } footer: {
-                        Text(model.family?.settings.photoProof == true
-                             ? "Swipe left to delete. The switch sets whether a chore needs a photo."
-                             : "Photo proof is off in Settings, so no photos are asked for right now.")
-                    }
-
-                    Section {
-                        let standard = (model.family?.settings ?? Settings(photoProof: false, aiMode: "off", aiWaitMinutes: 15))
-                            .choresToPick.filter { s in !v.chores.contains { $0.title.caseInsensitiveCompare(s) == .orderedSame } }
-                        if !standard.isEmpty {
-                            Picker("Standard chore", selection: $newChore) {
-                                Text("Choose…").tag("")
-                                ForEach(standard, id: \.self) { Text($0).tag($0) }
-                            }
-                        }
-                        TextField(standard.isEmpty ? "Chore name" : "Or type a chore", text: $newChore)
-                            .submitLabel(.done)
-                            .onSubmit(addChore)
-                        Toggle("Needs a photo", isOn: $newNeedsPhoto)
-                        if v.approved {
-                            Toggle("Lock \(v.kid.name) until it's done", isOn: $lockUntilDone)
-                        }
-                    } header: {
-                        Text("New chore")
-                    } footer: {
-                        if v.approved {
-                            Text("\(v.kid.name) is already unlocked today. With the switch on, apps lock again until this chore is checked off and approved.")
-                        } else {
-                            Text("Change which chores are in this menu, or add your own, in Settings → Chore list.")
-                        }
-                    }
-                    Section {
-                        ActionButton(title: "Add chore", systemImage: "plus.circle.fill", action: addChore)
-                            .disabled(newChore.trimmingCharacters(in: .whitespaces).isEmpty)
-                    }
-                }
-
                 Section {
                     DatePicker("Lights out", selection: $bedStart, displayedComponents: .hourAndMinute)
                     DatePicker("Unlock time", selection: $bedEnd, displayedComponents: .hourAndMinute)
@@ -472,27 +411,10 @@ struct KidDetailView: View {
                 } header: {
                     Text(weekendDifferent ? "Bedtime: school nights (Sun–Thu)" : "Bedtime")
                 } footer: {
-                    Text("A warning shows \(Schedules.windDownMinutes) minutes before lights out. In the morning, apps stay locked until chores are approved.")
+                    Text("A warning shows \(Schedules.windDownMinutes) minutes before lights out. Chores, routine times, and bedtime reminders are all in the chore chart.")
                 }
                 Section {
                     ActionButton(title: "Save bedtime", systemImage: "moon.fill") { Task { await saveBedtime() } }
-                }
-
-                Section {
-                    ForEach(reminders, id: \.self) { Text($0) }
-                        .onDelete { reminders.remove(atOffsets: $0) }
-                    TextField("New reminder (e.g. Brush your teeth)", text: $newReminder)
-                        .submitLabel(.done)
-                        .onSubmit(addReminder)
-                } header: {
-                    Text("Bedtime reminders")
-                } footer: {
-                    Text("Sent with the \(Schedules.windDownMinutes)-minute warning and again at lights out. Swipe left to remove one.")
-                }
-                Section {
-                    ActionButton(title: "Add reminder", systemImage: "plus.circle", prominent: false, action: addReminder)
-                        .disabled(newReminder.trimmingCharacters(in: .whitespaces).isEmpty)
-                    ActionButton(title: "Save reminders", systemImage: "bell.fill") { Task { await saveBedtime() } }
                 }
 
                 Section {
@@ -513,29 +435,14 @@ struct KidDetailView: View {
                 weekendDifferent = v.kid.weekendBedtimeStart != nil || v.kid.weekendBedtimeEnd != nil
                 wkStart = date(v.kid.weekendBedtimeStart ?? v.kid.bedtimeStart ?? "20:30")
                 wkEnd = date(v.kid.weekendBedtimeEnd ?? v.kid.bedtimeEnd ?? "06:30")
-                reminders = v.kid.reminders ?? []
             }
         }
         .sheet(item: $code) { c in CodeSheet(code: c, title: "Pair \(view?.kid.name ?? "a kid")'s device") }
     }
 
-    private func addChore() {
-        let t = newChore.trimmingCharacters(in: .whitespaces)
-        guard !t.isEmpty else { return }
-        newChore = ""
-        let relock = lockUntilDone && view?.approved == true
-        Task { await model.addChore(kidId: kidId, title: t, needsPhoto: newNeedsPhoto, lockUntilDone: relock) }
-    }
-
-    private func addReminder() {
-        let t = newReminder.trimmingCharacters(in: .whitespaces)
-        if !t.isEmpty { reminders.append(t) }
-        newReminder = ""
-    }
-
     private func saveBedtime() async {
         await model.setBedtime(kidId: kidId, start: hhmm(bedStart), end: hhmm(bedEnd),
-                               weekend: weekendDifferent ? (hhmm(wkStart), hhmm(wkEnd)) : nil, reminders: reminders)
+                               weekend: weekendDifferent ? (hhmm(wkStart), hhmm(wkEnd)) : nil)
     }
 
     private func hhmm(_ d: Date) -> String {
