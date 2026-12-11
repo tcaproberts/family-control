@@ -13,7 +13,7 @@ struct KidRoutineSections: View {
     var body: some View {
         if routine.penaltyMinutes > 0 {
             Section {
-                Label("−\(routine.penaltyMinutes) min of earned time today", systemImage: "minus.circle.fill")
+                Label("−\(routine.penaltyMinutes) min of screen time today", systemImage: "minus.circle.fill")
                     .foregroundStyle(.orange)
             }
         }
@@ -31,7 +31,7 @@ struct KidRoutineSections: View {
                 }
             } footer: {
                 if gate.isActionable && gate.chores.contains(where: { $0.carried }) {
-                    Text("Chores from earlier today cost a few minutes of earned time once done. Doing them on time is free.")
+                    Text("Chores from earlier today cost a few minutes of screen time once done. Doing them on time is free.")
                 }
             }
         }
@@ -152,7 +152,7 @@ struct ParentRoutineSection: View {
                     }
                 }
                 if r.penaltyMinutes > 0 {
-                    Label("−\(r.penaltyMinutes) min of earned time today", systemImage: "minus.circle.fill").foregroundStyle(.orange)
+                    Label("−\(r.penaltyMinutes) min of screen time today", systemImage: "minus.circle.fill").foregroundStyle(.orange)
                 }
             } else {
                 Text("No routines yet. Routines lock screens at set times (morning, after school, evening) until that routine's chores are done.")
@@ -346,7 +346,7 @@ struct RoutinesEditorView: View {
             } header: {
                 Text("Penalties for \(kid?.kid.name ?? "this kid")")
             } footer: {
-                Text("Earned time lost when a chore is done at a later routine (late) or never done (missed). It never goes below zero.")
+                Text("Screen time taken off the day when a chore is done at a later routine (late) or never done (missed). It never goes below zero.")
             }
         }
         .navigationTitle("\(kid?.kid.name ?? "Kid")'s routines")
@@ -745,7 +745,7 @@ struct RoutineSettingsSection: View {
         } header: {
             Text("Routines")
         } footer: {
-            Text("All-day events on the calendar count as no-school days (holiday routines). Penalties are earned time lost; each kid can have their own amounts.")
+            Text("All-day events on the calendar count as no-school days (holiday routines). Penalties come off the day's screen time; each kid can have their own amounts.")
         }
     }
 }

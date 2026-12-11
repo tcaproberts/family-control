@@ -14,7 +14,7 @@ Family Sharing. The app collects no data and shows no ads.
 - `ios/project.yml`: XcodeGen spec (CI generates the Xcode project)
 - `ios/FamilyControl`: the app (kid checklist and parent screen)
 - `ios/Shared`: state, shields, and schedules shared with the extensions through an App Group
-- `ios/Monitor`: DeviceActivity monitor (bedtime, wind-down warning, and end of a pause)
+- `ios/Monitor`: DeviceActivity monitor (bedtime, wind-down warning, end of a pause, and screen time used)
 - `ios/ShieldConfig` and `ios/ShieldAction`: the screen shown on a locked app, and its button
 - `ios/NotificationService`: applies the lock state carried in a push while the app is closed
 - `server`: the Cloudflare Worker parents and kid devices talk to; it sends the pushes
@@ -48,6 +48,19 @@ Push needs these Worker secrets (`cd server && npx wrangler secret put NAME`; ne
 
 `APNS_TOPIC` in `server/wrangler.jsonc` is the app's bundle ID. Without the secrets the server
 sends no pushes, and devices change only when the app is opened.
+
+## Screen time
+
+Once chores are done, the apps that lock stay open for a set number of minutes a day (60 unless a
+parent changes it on the kid's page, Screen time). Approval bonuses and "Add 15 minutes today" add to
+it; late or missed chore penalties take from it. When it's used up, those apps lock until the next
+morning. A Day Pass lifts the limit; bedtime, pauses, and routine gates still lock as before.
+
+The kid's iPhone or iPad counts the minutes itself (`ios/Shared/DailyTime.swift`): a DeviceActivity
+schedule over the whole day with an event every 5 minutes of use of the apps that lock, minus the
+always-allowed ones, so Loop and Dexcom are never counted or locked. Each device counts its own
+minutes. "Allow only chosen" mode can't be counted, so it has no limit, and Windows PCs aren't
+counted. The device reports what it used (`POST /api/kid/usage`) for the parent app.
 
 ## Health check
 

@@ -22,7 +22,8 @@ extension DeviceActivityName {
 
 /// System-run schedules. The Monitor extension reacts when each one starts or ends,
 /// even when the app is closed. Apple requires each interval to be at least 15 minutes,
-/// and allows 20 schedules per app: bedtime uses up to 14, pause 2, Day Pass 1, and routine gates 3.
+/// and allows 20 schedules per app: bedtime uses up to 14, pause 2, Day Pass 1, routine gates 2,
+/// and standard screen time 1 (DailyTime).
 enum Schedules {
     static let center = DeviceActivityCenter()
     static let windDownMinutes = 15
@@ -100,14 +101,17 @@ enum Schedules {
 
     static func stopDayPass() { center.stopMonitoring([.dayPass]) }
 
-    static let gateSlots = 3
+    /// Two gates ahead is enough: the Monitor schedules the next one as each gate ends.
+    /// (Builds before standard screen time used 3; the third is stopped below to stay within Apple's 20.)
+    static let gateSlots = 2
+    private static let oldGateSlots = 3
 
     /// Schedule the next few routine gates so the Monitor re-applies the locks when each one opens
     /// and closes, even with the app closed. Past the server's cached week this uses the saved weekly
     /// pattern (FamilyState.effectiveGateWindows), so the chain keeps going with no server. Whether a gate locks is worked out from the saved
     /// windows (FamilyState.currentGate), so these schedules only wake the Monitor at the right times.
     static func startGates(_ state: FamilyState, now: Date = .now) {
-        center.stopMonitoring((0..<gateSlots).map { DeviceActivityName.gate($0) })
+        center.stopMonitoring((0..<max(gateSlots, oldGateSlots)).map { DeviceActivityName.gate($0) })
         guard state.routinesOn == true else { return }
         let upcoming = state.effectiveGateWindows(now: now).filter { $0.end > now }.prefix(gateSlots)
         let cal = Calendar.current

@@ -505,7 +505,7 @@ export async function closeDueGates(w: World, deps: Deps, now = Date.now()) {
       }
       if (missed.length) {
         await deps.notifyParents(`${kid.name} missed ${missed.length === 1 ? "a chore" : `${missed.length} chores`}`,
-          `${missed.join(", ")} (${SLOT_TITLES[win.slot].toLowerCase()}). −${penalty} min of earned time.`, { kidId });
+          `${missed.join(", ")} (${SLOT_TITLES[win.slot].toLowerCase()}). −${penalty} min of screen time.`, { kidId });
       }
     }
   }
