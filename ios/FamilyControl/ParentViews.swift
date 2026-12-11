@@ -641,7 +641,7 @@ struct ParentSettingsView: View {
                         Stepper("If no answer in \(settings.aiWaitMinutes) min", value: $settings.aiWaitMinutes, in: 5...120, step: 5)
                     }
                 } header: {
-                    Text("AI photo review (Gemini)")
+                    Text("AI photo review")
                 } footer: {
                     Text(aiFooter)
                 }

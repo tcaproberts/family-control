@@ -239,7 +239,7 @@ export function evaluate(h: HealthInput): RedItem[] {
   if (h.aiMode !== "off") {
     if (!h.aiKey) {
       red.push({ key: "ai:key", title: "AI photo checks have no API key",
-        detail: "AI is turned on in Settings, but the server has no Gemini key, so requests wait for a parent." });
+        detail: "AI is turned on in Settings, but the server has no Claude key (ANTHROPIC_API_KEY), so requests wait for a parent." });
     } else if (h.ai.lastErrorAt && after(h.ai.lastErrorAt, h.ai.lastOkAt)) {
       red.push({ key: "ai:error", title: "The AI photo check is failing",
         detail: `Last try ${timeText(ms(h.ai.lastErrorAt), h.tz)}: ${h.ai.lastError ?? "no answer"}. Requests wait for a parent until it works.` });
@@ -308,7 +308,7 @@ export async function loadHealth(env: Env, aiMode: HealthInput["aiMode"], aiWait
       pushOkAt: d.push_ok_at, pushError: d.push_error, pushErrorAt: d.push_error_at });
   }
   let aiStuck = 0;
-  if (aiMode !== "off" && env.GEMINI_API_KEY) {
+  if (aiMode !== "off" && (env.ANTHROPIC_API_KEY || env.GEMINI_API_KEY)) {
     // In "always" mode the AI looks right away; in "backup" after aiWaitMinutes. Allow 30 more minutes.
     const wait = (aiMode === "always" ? 0 : aiWaitMinutes) + 30;
     const cutoff = new Date(now.getTime() - wait * 60_000).toISOString();
@@ -320,7 +320,7 @@ export async function loadHealth(env: Env, aiMode: HealthInput["aiMode"], aiWait
     now, tz: env.TZ,
     pushConfigured: !!(env.APNS_KEY_P8 && env.APNS_KEY_ID && env.APNS_TEAM_ID),
     kids: (kids.results as { id: string; name: string; never_lock_check: number }[]).map((k) => ({ id: k.id, name: k.name, neverLockCheck: !!k.never_lock_check })),
-    devices: devs, aiMode, aiKey: !!env.GEMINI_API_KEY, ai: (await getState<AiState>(env, "ai")) ?? {}, aiStuck,
+    devices: devs, aiMode, aiKey: !!(env.ANTHROPIC_API_KEY || env.GEMINI_API_KEY), ai: (await getState<AiState>(env, "ai")) ?? {}, aiStuck,
   };
 }
 

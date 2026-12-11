@@ -1,7 +1,8 @@
 // Family Control server: one family's kids, chores, approvals, photos, and pause state.
 // Parents approve from their own phones; kid devices read their state and lock or unlock.
 import { sendPush, alertPayload, APNS_MAX_BYTES, type PushMessage, type PushResult, type PushTarget } from "./apns";
-import { reviewPhoto, type PhotoVerdict } from "./gemini";
+import { reviewPhoto as reviewPhotoGemini, type PhotoVerdict } from "./gemini";
+import { reviewPhotoClaude } from "./claude";
 import * as R from "./routines";
 import { pcView } from "./pc";
 import * as H from "./health";
@@ -16,7 +17,8 @@ export interface Env {
   APNS_KEY_P8?: string;
   APNS_KEY_ID?: string;
   APNS_TEAM_ID?: string;
-  GEMINI_API_KEY?: string;
+  GEMINI_API_KEY?: string;   // older AI photo review; used only while ANTHROPIC_API_KEY isn't set
+  ANTHROPIC_API_KEY?: string;  // AI photo review with Claude
   HEALTH_TOKEN?: string;   // read-only: the laptop's morning brief reads GET /api/health/status with it
 }
 
@@ -472,9 +474,14 @@ async function decide(env: Env, sub: SubRow, approve: boolean, by: string, note:
   }
 }
 
-/** Gemini looks at each photo. All done → approve; any clearly not done → send back; otherwise wait for a parent. */
+/** Which AI reviews photos: Claude when its key is set, else Gemini while its key is still there. */
+const aiKey = (env: Env) => !!(env.ANTHROPIC_API_KEY || env.GEMINI_API_KEY);
+const reviewPhoto = (env: Env, chore: string, jpeg: Uint8Array, ref?: Uint8Array) =>
+  env.ANTHROPIC_API_KEY ? reviewPhotoClaude(env, chore, jpeg, ref) : reviewPhotoGemini(env, chore, jpeg, ref);
+
+/** The AI looks at each photo. All done → approve; any clearly not done → send back; otherwise wait for a parent. */
 async function aiReview(env: Env, sub: SubRow) {
-  if (!env.GEMINI_API_KEY) return;
+  if (!aiKey(env)) return;
   const items = JSON.parse(sub.items) as { choreId: string; title: string; photoKey?: string; duplicate?: boolean }[];
   const photoItems = items.filter((i) => i.photoKey);
   if (!photoItems.length) {
@@ -483,7 +490,7 @@ async function aiReview(env: Env, sub: SubRow) {
     return;
   }
   const results: (PhotoVerdict & { choreId: string; title: string })[] = [];
-  let asked = false; // whether Gemini was called at all (duplicates and missing photos skip it)
+  let asked = false; // whether the AI was called at all (duplicates and missing photos skip it)
   for (const item of photoItems) {
     if (item.duplicate) {
       results.push({ choreId: item.choreId, title: item.title, verdict: "not_done", reason: "This is the same photo as an earlier day." });
@@ -1368,7 +1375,7 @@ async function parentRoutes(req: Request, env: Env, ctx: ExecutionContext, dev: 
 
 async function scheduled(env: Env) {
   const settings = await readSettings(env);
-  if (settings.aiMode === "backup" && env.GEMINI_API_KEY) {
+  if (settings.aiMode === "backup" && aiKey(env)) {
     const cutoff = new Date(Date.now() - settings.aiWaitMinutes * 60_000).toISOString();
     const due = await env.DB.prepare(
       "SELECT * FROM submissions WHERE status = 'pending' AND ai_checked = 0 AND created_at <= ? ORDER BY created_at LIMIT 5",

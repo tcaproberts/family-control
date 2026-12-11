@@ -18,6 +18,7 @@
   // Secrets (set with `npx wrangler secret put NAME`; never committed):
   //   SETUP_TOKEN    used once from the laptop (scripts/pair-parent.sh) to pair a parent phone
   //   APNS_KEY_P8    Apple Push Notifications key (.p8 contents), plus APNS_KEY_ID and APNS_TEAM_ID
-  //   GEMINI_API_KEY Gemini API key on a billing-linked project (for AI photo review)
+  //   ANTHROPIC_API_KEY Claude API key (for AI photo review)
+  //   GEMINI_API_KEY Gemini API key; the older photo review, used only while ANTHROPIC_API_KEY isn't set
   //   HEALTH_TOKEN   read-only: the laptop's morning brief reads GET /api/health/status with it
 }
