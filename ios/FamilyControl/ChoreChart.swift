@@ -1,6 +1,6 @@
 import SwiftUI
 
-// Parent → Chore chart: every chore down the side in Morning, After school, Evening, and Daily list
+// Parent → Chore chart: every chore down the side in Morning, After school, and Evening
 // sections, one column per kid, plus each kid's bedtime reminders. Tick a box to give that kid the
 // chore. A chore nobody has stands out in orange. Tap a chore's name to rename it, turn photo required
 // on or off, or change how it's checked, its routine, its days and weekdays, its "done right" photo,
@@ -15,9 +15,10 @@ struct SharedRotation: Hashable {
 
 /// The chart as data: built from /api/family, edited as a draft, and turned into the changes to save.
 struct ChoreChart: Equatable {
-    /// The daily list's section (chores outside the routines).
+    /// The old daily list (chores outside the routines). The chart no longer shows it: kids with a
+    /// routine never see those chores, so chores still there are left alone, off the chart.
     static let daily = "daily"
-    static let sections = Routine.slots + [daily]
+    static let sections = Routine.slots
 
     static func sectionTitle(_ s: String) -> String { s == daily ? "Daily list" : Routine.slotTitle(s) }
 
@@ -106,9 +107,6 @@ struct ChoreChart: Equatable {
                 guard let slot = c.slot, Routine.slots.contains(slot) else { continue }
                 note(kid.id, slot: slot, c, approval: c.approval ?? (c.needsPhoto ? "photo" : "self"),
                      carry: c.carry ?? true, days: c.dayTypes ?? Routine.dayTypes)
-            }
-            for c in kid.dailyChores ?? kid.chores where c.slot == nil {
-                note(kid.id, slot: daily, c, approval: c.needsPhoto ? "photo" : "parent", carry: false, days: Routine.dayTypes)
             }
         }
         for r in family.settings.choreRows ?? [] where sections.contains(r.slot) {
@@ -443,9 +441,7 @@ struct ChoreChartView: View {
         } header: {
             header(ChoreChart.sectionTitle(slot))
         } footer: {
-            if slot == ChoreChart.daily {
-                Text("The daily list is for chores outside the morning, after school, and evening routines.")
-            } else if let note = routineOffNote(slot) {
+            if let note = routineOffNote(slot) {
                 Text(note)
             }
         }
