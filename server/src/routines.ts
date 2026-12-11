@@ -271,7 +271,7 @@ export async function routineView(w: World, kidId: string, now = Date.now()) {
   const kid = w.kids.get(kidId);
   const on = kidHasRoutines(w, kidId);
   const dt = dayType(w, date);
-  if (!kid || !on) return { on: false, date, dayType: dt.type, dayTypeSource: dt.source, gates: [], plan: [], penaltyMinutes: 0, log: [], current: null, locked: false };
+  if (!kid || !on) return { on: false, date, dayType: dt.type, dayTypeSource: dt.source, gates: [], plan: [], fallback: [], penaltyMinutes: 0, log: [], current: null, locked: false };
 
   const rows = await todayRows(env, kidId, date);
   const doneKeys = new Set(rows.log.filter((l) => l.status === "done").map((l) => l.chore_key));
@@ -309,10 +309,20 @@ export async function routineView(w: World, kidId: string, now = Date.now()) {
     }
   }
 
+  // The weekly pattern the device repeats if it can't reach the server once the plan above runs out:
+  // the next 7 days worked out as plain school days and weekends (no overrides or no-school dates).
+  const plain: World = { ...w, overrides: new Map(), noSchool: new Map() };
+  const fallback: { slot: Slot; start: string; end: string }[] = [];
+  for (let i = 1; i <= PLAN_DAYS; i++) {
+    for (const win of windows(plain, kidId, addDays(date, i))) {
+      if (win.planned.length) fallback.push({ slot: win.slot, start: new Date(win.start).toISOString(), end: new Date(win.end).toISOString() });
+    }
+  }
+
   const current = gates.find((g) => Date.parse(g.start) <= now && now < Date.parse(g.end) && (g.status === "open" || g.status === "pending")) ?? null;
   return {
     on: true, date, dayType: dt.type, dayTypeSource: dt.source, dayTypeNote: dt.note ?? null,
-    gates, plan, current: current?.slot ?? null, locked: !!current,
+    gates, plan, fallback, current: current?.slot ?? null, locked: !!current,
     penaltyMinutes: rows.penalty,
     log: rows.log.map((l) => ({ id: l.chore_key, title: l.title, slot: l.slot, status: l.status, late: !!l.late, penalty: l.penalty, at: l.at })),
   };

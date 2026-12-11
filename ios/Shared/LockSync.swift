@@ -22,6 +22,8 @@ struct ServerLock {
         var windows: [GateWindow]
         /// The push was too large for the whole week: `windows` holds only the first few.
         var partial = false
+        /// The weekly pattern to repeat if the server can't be reached (nil = not included, keep).
+        var fallback: [FallbackGate]? = nil
     }
 
     var date: String
@@ -171,9 +173,23 @@ enum LockSync {
                 let known = Set(windows.map(\.key))
                 windows += (s.gateWindows ?? []).filter { $0.start > last && !known.contains($0.key) }
             }
-            if s.routinesOn != routine.on || (s.gateWindows ?? []) != windows {
+            // The last day the server's windows cover (the plan is today plus 7 days). A trimmed push
+            // doesn't cover the whole week, so it leaves the horizon where it was.
+            var horizon = s.gateHorizon
+            var week = s.fallbackWeek
+            if !routine.on {
+                horizon = nil
+                week = nil
+            } else {
+                if !routine.partial { horizon = FamilyState.addDays(lock.date, 7) }
+                if let fb = routine.fallback { week = fb }
+            }
+            if s.routinesOn != routine.on || (s.gateWindows ?? []) != windows
+                || s.gateHorizon != horizon || s.fallbackWeek != week {
                 s.routinesOn = routine.on
                 s.gateWindows = windows
+                s.gateHorizon = horizon
+                s.fallbackWeek = week
                 if authorized && schedules { Schedules.startGates(s) }
             }
         }

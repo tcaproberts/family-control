@@ -169,7 +169,8 @@ final class AppModel: ObservableObject {
                 weekendStart: k.kid.weekendBedtimeStart.flatMap(FamilyState.components),
                 weekendEnd: k.kid.weekendBedtimeEnd.flatMap(FamilyState.components)),
             reminders: k.kid.reminders,
-            routine: ServerLock.Routine(on: on, windows: on ? (k.routine?.windows ?? []) : []))
+            routine: ServerLock.Routine(on: on, windows: on ? (k.routine?.windows ?? []) : [],
+                                        fallback: on ? k.routine?.fallbackWeek : nil))
         LockSync.merge(lock, into: &s, authorized: authStatus == .approved)
         LockSync.noteServerTime(k.serverTime.flatMap(ISO.parse))
         if let apps = k.apps { applyApps(apps) }

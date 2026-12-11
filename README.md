@@ -25,6 +25,10 @@ A kid's device locks and unlocks on its own, in four ways. All of them use `ios/
 and `ios/Shared/Shields.swift`.
 
 1. Schedules (`ios/Monitor`): bedtime, pauses, Day Pass, and routine gates start and end on time, offline.
+   The server sends a week of routine gates. If it can't be reached for longer than that, the device
+   repeats a saved weekly pattern (plain school days and weekends) until it hears from the server
+   again. A gate from the pattern can't be cleared offline, so it stays locked until it ends; bedtime
+   still wins, and the always-allowed apps (Loop, Dexcom) stay open through every lock.
 2. Silent push (`content-available`): the app wakes in the background, applies the lock state in
    the payload, and then refreshes from the server.
 3. Alert push (`mutable-content`): the NotificationService extension applies the lock state in the

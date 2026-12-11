@@ -150,6 +150,7 @@ struct RoutineViewDTO: Codable, Hashable {
     var dayTypeNote: String?
     let gates: [GateDTO]
     let plan: [PlanWindowDTO]
+    var fallback: [FallbackWindowDTO]?   // newer servers: the weekly pattern for offline use
     var current: String?
     let locked: Bool
     let penaltyMinutes: Int
@@ -161,6 +162,24 @@ struct RoutineViewDTO: Codable, Hashable {
             return GateWindow(key: p.key, slot: p.slot, start: a, end: b)
         }
     }
+
+    /// nil when the server is too old to send a pattern (the device keeps what it has).
+    var fallbackWeek: [FallbackGate]? {
+        guard let fallback else { return nil }
+        var seen = Set<String>()
+        return fallback.compactMap { f -> FallbackGate? in
+            guard let a = ISO.parse(f.start), let b = ISO.parse(f.end),
+                  let g = FallbackGate(slot: f.slot, start: a, end: b),
+                  seen.insert("\(g.weekday)|\(g.slot)").inserted else { return nil }
+            return g
+        }
+    }
+}
+
+struct FallbackWindowDTO: Codable, Hashable {
+    let slot: String
+    let start: String
+    let end: String
 }
 
 struct PenaltiesDTO: Codable, Hashable {
