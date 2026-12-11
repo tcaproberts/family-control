@@ -81,6 +81,45 @@ def set_what_to_test(build_id, text):
     print("What to Test note set")
 
 
+def add_to_group(bid, group):
+    """Add the build to a beta group. Apple's API sometimes answers 404 for a build it has just
+    listed as VALID when asked through the group (betaGroups/{id}/relationships/builds); the same
+    link made from the build's side (builds/{id}/relationships/betaGroups, the way fastlane does it)
+    goes through. Try that first, then the group's side, and retry both for a few minutes in case
+    Apple is still catching up."""
+    body_group = {"data": [{"type": "betaGroups", "id": group["id"]}]}
+    body_build = {"data": [{"type": "builds", "id": bid}]}
+    last = None
+    for attempt in range(6):
+        code, res = call("POST", f"/builds/{bid}/relationships/betaGroups", body_group)
+        if code in (200, 201, 204):
+            return True, None
+        last = (code, res)
+        code, res = call("POST", f"/betaGroups/{group['id']}/relationships/builds", body_build)
+        if code in (200, 201, 204):
+            return True, None
+        last = (code, res)
+        if code not in (404, 409) or attempt == 5:
+            break
+        print(f"  not added yet ({code}); trying again in 60 s", flush=True)
+        time.sleep(60)
+    return False, last
+
+
+def describe_build(bid):
+    """Print what App Store Connect says about the build, to make a failure easy to read."""
+    code, res = call("GET", f"/builds/{bid}?include=app,preReleaseVersion,buildBetaDetail"
+                            "&fields[builds]=version,processingState,expired,usesNonExemptEncryption"
+                            "&fields[apps]=bundleId&fields[preReleaseVersions]=version"
+                            "&fields[buildBetaDetails]=internalBuildState,externalBuildState")
+    if code != 200:
+        print(f"  build lookup by id: {code} {res}")
+        return
+    print(f"  build: {json.dumps(res.get('data', {}).get('attributes', {}))}")
+    for inc in res.get("included", []):
+        print(f"  {inc.get('type')}: {json.dumps(inc.get('attributes', {}))}")
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--build", required=True, help="build number (CFBundleVersion)")
@@ -109,10 +148,11 @@ def main():
             print(f"No beta group named {name!r} (have: {', '.join(groups)})"); failed = True; continue
         if g["attributes"].get("hasAccessToAllBuilds"):
             print(f"{name} gets every build automatically; nothing to add"); continue
-        code, res = call("POST", f"/betaGroups/{g['id']}/relationships/builds",
-                         {"data": [{"type": "builds", "id": bid}]})
-        if code not in (200, 201, 204):
-            print(f"Adding build {a.build} to {name} failed: {code} {res}"); failed = True; continue
+        added, err = add_to_group(bid, g)
+        if not added:
+            print(f"Adding build {a.build} to {name} failed: {err[0]} {err[1]}")
+            describe_build(bid)
+            failed = True; continue
         print(f"Build {a.build} added to {name}")
         if not g["attributes"]["isInternalGroup"]:
             code, res = call("POST", "/betaAppReviewSubmissions", {"data": {
@@ -122,6 +162,11 @@ def main():
                 print(f"Build {a.build} submitted for beta review ({name} is external)")
             elif code == 409:
                 print(f"Build {a.build} already submitted for beta review: {res}")
+            elif code == 422 and "ANOTHER_BUILD_IN_REVIEW" in str(res):
+                # Apple reviews one build per version at a time. This build is in the group and
+                # the next push submits its own build once the earlier review is done.
+                print(f"::warning::Build {a.build} is in {name} but not sent for beta review: "
+                      "an earlier build of this version is still in review")
             else:
                 print(f"Beta review submission failed: {code} {res}"); failed = True
     sys.exit(1 if failed else 0)
