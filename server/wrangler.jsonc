@@ -12,12 +12,14 @@
   "vars": {
     "TZ": "America/New_York",
     "APNS_TOPIC": "net.sugarwatch.familycontrol",
-    "GEMINI_MODEL": "gemini-flash-latest"
+    "GEMINI_MODEL": "gemini-flash-latest",
+    "CLAUDE_MODEL": "claude-haiku-5-5"
   },
   "observability": { "enabled": true }
   // Secrets (set with `npx wrangler secret put NAME`; never committed):
   //   SETUP_TOKEN    used once from the laptop (scripts/pair-parent.sh) to pair a parent phone
   //   APNS_KEY_P8    Apple Push Notifications key (.p8 contents), plus APNS_KEY_ID and APNS_TEAM_ID
-  //   GEMINI_API_KEY Gemini API key on a billing-linked project (for AI photo review)
+  //   ANTHROPIC_API_KEY Claude API key (console.anthropic.com) for AI photo review; used first when set
+  //   GEMINI_API_KEY Gemini API key on a billing-linked project (fallback photo reviewer)
   //   HEALTH_TOKEN   read-only: the laptop's morning brief reads GET /api/health/status with it
 }

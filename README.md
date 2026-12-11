@@ -72,7 +72,7 @@ Silent unless something is red. Every 15 minutes the server (`server/src/health.
   never-lock list is empty" switch is on (kid page, Apps that lock).
 - The PC agent: an old agent that doesn't report, test mode, the kid's Windows account being an
   administrator (the lock can't hold), or the account missing.
-- The AI grader: no Gemini key, the last call failing, or requests waiting far too long.
+- The AI grader: no AI key (ANTHROPIC_API_KEY for Claude, or GEMINI_API_KEY), the last call failing, or requests waiting far too long.
 - Pushes: the server's Apple key missing or refused, and any phone without a working push token.
 - TestFlight build expiry: CI stamps `FCBuildDate` into the app, and each device reports its build.
   Red from 14 days before the 90 days run out.

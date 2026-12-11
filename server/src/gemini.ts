@@ -3,7 +3,7 @@ import type { Env } from "./index";
 
 export interface PhotoVerdict { verdict: "done" | "not_done" | "unsure"; reason: string; error?: string } // error: the AI call failed (health check)
 
-const PROMPT = (chore: string) => `You check chore photos for a family app. A child took this photo with the app's camera to prove a chore is finished.
+export const PROMPT = (chore: string) => `You check chore photos for a family app. A child took this photo with the app's camera to prove a chore is finished.
 
 Chore: "${chore}"
 
@@ -17,13 +17,13 @@ Rules:
 - A photo of a screen or of another photo is "not_done".
 - Give a short, kind reason a child can act on (one sentence, under 20 words), e.g. "The blanket is still on the floor."`;
 
-function toBase64(bytes: Uint8Array): string {
+export function toBase64(bytes: Uint8Array): string {
   let s = "";
   for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(s);
 }
 
-export async function reviewPhoto(env: Env, chore: string, jpeg: Uint8Array): Promise<PhotoVerdict> {
+export async function reviewPhotoGemini(env: Env, chore: string, jpeg: Uint8Array): Promise<PhotoVerdict> {
   const model = env.GEMINI_MODEL || "gemini-flash-latest";
   try {
     const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
@@ -58,3 +58,4 @@ export async function reviewPhoto(env: Env, chore: string, jpeg: Uint8Array): Pr
     return { verdict: "unsure", reason: "The AI check didn't work this time.", error: "no usable answer from Gemini" };
   }
 }
+
