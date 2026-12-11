@@ -7,7 +7,7 @@ name: Server deploy
 # Needs repo secrets:
 #   CLOUDFLARE_API_TOKEN   API token that can edit Workers, D1, KV and the zone's routes
 #   CLOUDFLARE_ACCOUNT_ID  Cloudflare account id
-# Worker secrets (APNs, Gemini, SETUP_TOKEN) stay in Cloudflare and are not touched.
+# Worker secrets (APNs, Claude, Gemini, SETUP_TOKEN) stay in Cloudflare and are not touched.
 
 on:
   push:

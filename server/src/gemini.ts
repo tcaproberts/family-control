@@ -3,10 +3,12 @@ import type { Env } from "./index";
 
 export interface PhotoVerdict { verdict: "done" | "not_done" | "unsure"; reason: string; error?: string } // error: the AI call failed (health check)
 
-const PROMPT = (chore: string) => `You check chore photos for a family app. A child took this photo with the app's camera to prove a chore is finished.
+const PROMPT = (chore: string, withRef: boolean) => `You check chore photos for a family app. A child took ${withRef ? "the second" : "this"} photo with the app's camera to prove a chore is finished.
 
 Chore: "${chore}"
-
+${withRef ? `
+The first photo is the parent's reference: it shows what this chore looks like done right. Compare the child's photo (the second one) with it. The child's photo is "done" when it shows the same standard of finished, even from another angle or in different light; small differences that don't matter for the chore are fine.
+` : ""}
 Decide whether the photo shows this chore clearly finished:
 - "done": the photo clearly shows the finished chore.
 - "not_done": the photo clearly shows it unfinished, or shows something unrelated.
@@ -23,14 +25,22 @@ function toBase64(bytes: Uint8Array): string {
   return btoa(s);
 }
 
-export async function reviewPhoto(env: Env, chore: string, jpeg: Uint8Array): Promise<PhotoVerdict> {
+/** ref: the parent's "done right" photo for this chore, if there is one. */
+export async function reviewPhoto(env: Env, chore: string, jpeg: Uint8Array, ref?: Uint8Array): Promise<PhotoVerdict> {
   const model = env.GEMINI_MODEL || "gemini-flash-latest";
   try {
     const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-goog-api-key": env.GEMINI_API_KEY! },
       body: JSON.stringify({
-        contents: [{ role: "user", parts: [{ text: PROMPT(chore) }, { inline_data: { mime_type: "image/jpeg", data: toBase64(jpeg) } }] }],
+        contents: [{
+          role: "user",
+          parts: [
+            { text: PROMPT(chore, !!ref) },
+            ...(ref ? [{ inline_data: { mime_type: "image/jpeg", data: toBase64(ref) } }] : []),
+            { inline_data: { mime_type: "image/jpeg", data: toBase64(jpeg) } },
+          ],
+        }],
         generationConfig: {
           responseMimeType: "application/json",
           responseSchema: {

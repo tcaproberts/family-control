@@ -27,6 +27,9 @@ struct ChoreDTO: Codable, Hashable, Identifiable {
     var dayTypes: [String]?
     var approval: String?      // self | photo | parent
     var carry: Bool?
+    var weekdays: [Int]?       // 0 = Sunday; nil = every day
+    var refPhoto: String?      // the "done right" photo (the kid's copy has it only when showRef is on)
+    var showRef: Bool?         // the kid can see the done-right photo
 }
 
 // MARK: Scheduled routines
@@ -98,6 +101,7 @@ struct GateChoreDTO: Codable, Hashable, Identifiable {
     let carried: Bool          // moved here from an earlier routine today
     let late: Bool             // costs the late penalty once done
     let done: Bool
+    var refPhoto: String?      // the "done right" photo, when a parent lets the kid see it
 }
 
 struct GateSubmissionDTO: Codable, Hashable {
@@ -194,6 +198,7 @@ struct SharedChoreDTO: Codable, Hashable, Identifiable {
     var dayTypes: [String]
     var approval: String
     var carry: Bool
+    var weekdays: [Int]?       // 0 = Sunday; nil = every day
     var kidIds: [String]
     var today: String?         // kid id with it today
     var swapped: Bool
@@ -309,6 +314,7 @@ struct KidView: Codable, Hashable, Identifiable {
     var screenTime: ScreenTimeDTO?
     var apps: AppsDTO?
     var routineChores: [ChoreDTO]?
+    var dailyChores: [ChoreDTO]?      // the whole daily list (chores is today's), for the chore chart
     var routines: [RoutineConfigDTO]?
     var routine: RoutineViewDTO?
     var penalties: PenaltiesDTO?
@@ -452,6 +458,18 @@ final class API {
 
     func uploadPhoto(_ jpeg: Data) async throws -> String {
         var req = URLRequest(url: Config.baseURL.appendingPathComponent("/api/kid/photo"))
+        req.httpMethod = "POST"
+        req.timeoutInterval = 60
+        req.setValue("image/jpeg", forHTTPHeaderField: "Content-Type")
+        if let token { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        req.httpBody = jpeg
+        let r: PhotoUpload = try await run(req)
+        return r.key
+    }
+
+    /// A chore's "done right" photo, from a parent. Returns its key for the chart's Save.
+    func uploadReferencePhoto(_ jpeg: Data) async throws -> String {
+        var req = URLRequest(url: Config.baseURL.appendingPathComponent("/api/reference-photo"))
         req.httpMethod = "POST"
         req.timeoutInterval = 60
         req.setValue("image/jpeg", forHTTPHeaderField: "Content-Type")
