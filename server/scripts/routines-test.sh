@@ -54,3 +54,7 @@ req GET /api/kid/state "$K" | j "[p['key'] for p in d['routine']['plan']][:6]"
 echo "--- legacy submit still works with daily chore"
 LC=$(req GET /api/kid/state "$K" | j "d['chores'][0]['id']")
 req POST /api/kid/submit "$K" -d "{\"items\":[{\"choreId\":\"$LC\"}]}"; echo
+echo "--- weekly pattern for offline use (plain school days and weekends; holiday override ignored)"
+req PUT /api/day-type "$P" -d '{"dayType":"holiday"}' >/dev/null
+req GET /api/kid/state "$K" | j "(len(d['routine']['fallback']), sorted(set(f['slot'] for f in d['routine']['fallback'])), d['routine']['fallback'][:2])"
+req PUT /api/day-type "$P" -d '{"dayType":null}' >/dev/null

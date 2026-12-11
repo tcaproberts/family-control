@@ -30,6 +30,26 @@ struct GateWindow: Codable, Equatable, Hashable {
     }
 }
 
+/// One gate in the weekly pattern the device repeats when it can't reach the server (feature 3).
+/// The server sends the next 7 days worked out as plain school days and weekends; once the cached
+/// gate windows run out, the device repeats that week, so routines keep locking during a long outage.
+struct FallbackGate: Codable, Equatable, Hashable {
+    var weekday: Int       // Calendar weekday: 1 = Sunday
+    var slot: String
+    var startMinute: Int   // minutes after local midnight
+    var minutes: Int       // how long the gate stays open
+
+    /// Turn one of the server's windows into a weekly gate, in the device's own calendar.
+    init?(slot: String, start: Date, end: Date, calendar: Calendar = .current) {
+        let c = calendar.dateComponents([.weekday, .hour, .minute], from: start)
+        guard let wd = c.weekday, end > start else { return nil }
+        weekday = wd
+        self.slot = slot
+        startMinute = (c.hour ?? 0) * 60 + (c.minute ?? 0)
+        minutes = Int(end.timeIntervalSince(start) / 60)
+    }
+}
+
 /// What the kid's device knows. The server is the source of truth for approval and pause;
 /// the Monitor extension sets bedtime on schedule, even with no network.
 struct FamilyState: Codable, Equatable {
@@ -50,6 +70,8 @@ struct FamilyState: Codable, Equatable {
     var dayPassSkipsBedtime: Bool?
     var routinesOn: Bool?                      // this kid uses scheduled routines instead of the daily gate
     var gateWindows: [GateWindow]?             // gates still to clear, today and the coming week
+    var gateHorizon: String?                   // YYYY-MM-DD: the last day gateWindows covers
+    var fallbackWeek: [FallbackGate]?          // repeated past gateHorizon when the server can't be reached
 
     // The kid's checklist for today (local until sent).
     var date = ""
@@ -71,7 +93,45 @@ struct FamilyState: Codable, Equatable {
     /// The routine gate open right now, if its chores aren't done yet.
     func currentGate(now: Date = .now) -> GateWindow? {
         guard routinesOn == true else { return nil }
-        return (gateWindows ?? []).first { $0.start <= now && now < $0.end }
+        return effectiveGateWindows(now: now).first { $0.start <= now && now < $0.end }
+    }
+
+    /// The gates to follow: the server's cached windows, then, for days past what the server last
+    /// sent (no contact for over a week), the saved weekly pattern. A gate from the pattern can't be
+    /// cleared without the server, so it locks until it ends. Bedtime still wins, and the
+    /// always-allowed apps (Loop, Dexcom) stay open through every lock (Shields.apply).
+    func effectiveGateWindows(now: Date = .now, calendar: Calendar = .current) -> [GateWindow] {
+        let cached = gateWindows ?? []
+        guard let week = fallbackWeek, !week.isEmpty, let horizon = gateHorizon,
+              let last = Self.date(from: horizon, calendar: calendar),
+              let firstDay = calendar.date(byAdding: .day, value: 1, to: last) else { return cached.sorted { $0.start < $1.start } }
+        let today = calendar.startOfDay(for: now)
+        // Start yesterday at the earliest (a gate can run past midnight), and look 8 days ahead so the
+        // Monitor always finds the next gate to schedule.
+        var day = max(firstDay, calendar.date(byAdding: .day, value: -1, to: today) ?? today)
+        guard let stop = calendar.date(byAdding: .day, value: 8, to: today) else { return cached.sorted { $0.start < $1.start } }
+        var out = cached
+        while day <= stop {
+            let wd = calendar.component(.weekday, from: day)
+            let date = Self.dateString(day)
+            for g in week where g.weekday == wd {
+                guard let start = calendar.date(bySettingHour: g.startMinute / 60, minute: g.startMinute % 60,
+                                                second: 0, of: day) else { continue }
+                let key = "\(date)|\(g.slot)"
+                if out.contains(where: { $0.key == key }) { continue }
+                out.append(GateWindow(key: key, slot: g.slot, start: start,
+                                      end: start.addingTimeInterval(TimeInterval(g.minutes * 60))))
+            }
+            guard let next = calendar.date(byAdding: .day, value: 1, to: day) else { break }
+            day = next
+        }
+        return out.sorted { $0.start < $1.start }
+    }
+
+    /// True when a gate from the saved weekly pattern (not from the server) is open now.
+    func inFallbackGate(now: Date = .now) -> Bool {
+        guard let g = currentGate(now: now) else { return false }
+        return !(gateWindows ?? []).contains(g)
     }
 
     var hasWeekendBedtime: Bool { weekendBedtimeStart != nil || weekendBedtimeEnd != nil }
@@ -114,12 +174,24 @@ struct FamilyState: Codable, Equatable {
         return lastNight.end < lastNight.start && m < lastNight.end   // last night's window, after midnight
     }
 
-    static func dateString(_ d: Date) -> String {
+    private static func dayFormatter(_ calendar: Calendar = .current) -> DateFormatter {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.calendar = Calendar(identifier: .gregorian)
+        f.timeZone = calendar.timeZone
         f.dateFormat = "yyyy-MM-dd"
-        return f.string(from: d)
+        return f
+    }
+
+    static func dateString(_ d: Date) -> String { dayFormatter().string(from: d) }
+
+    /// Local midnight of a YYYY-MM-DD date.
+    static func date(from s: String, calendar: Calendar = .current) -> Date? {
+        dayFormatter(calendar).date(from: s).map { calendar.startOfDay(for: $0) }
+    }
+
+    static func addDays(_ s: String, _ n: Int, calendar: Calendar = .current) -> String? {
+        date(from: s, calendar: calendar).flatMap { calendar.date(byAdding: .day, value: n, to: $0) }.map(dateString)
     }
 
     /// Each morning the device starts locked until chores are approved.

@@ -103,12 +103,13 @@ enum Schedules {
     static let gateSlots = 3
 
     /// Schedule the next few routine gates so the Monitor re-applies the locks when each one opens
-    /// and closes, even with the app closed. Whether a gate locks is worked out from the saved
+    /// and closes, even with the app closed. Past the server's cached week this uses the saved weekly
+    /// pattern (FamilyState.effectiveGateWindows), so the chain keeps going with no server. Whether a gate locks is worked out from the saved
     /// windows (FamilyState.currentGate), so these schedules only wake the Monitor at the right times.
     static func startGates(_ state: FamilyState, now: Date = .now) {
         center.stopMonitoring((0..<gateSlots).map { DeviceActivityName.gate($0) })
         guard state.routinesOn == true else { return }
-        let upcoming = (state.gateWindows ?? []).filter { $0.end > now }.sorted { $0.start < $1.start }.prefix(gateSlots)
+        let upcoming = state.effectiveGateWindows(now: now).filter { $0.end > now }.prefix(gateSlots)
         let cal = Calendar.current
         let parts: Set<Calendar.Component> = [.year, .month, .day, .hour, .minute, .second]
         for (i, w) in upcoming.enumerated() {

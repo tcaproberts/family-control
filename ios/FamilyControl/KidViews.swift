@@ -34,6 +34,13 @@ struct KidHomeView: View {
                         }
                         .foregroundStyle(.orange)
                     }
+                    if model.state.inFallbackGate(), let gate = model.state.currentGate() {
+                        // No word from the server for over a week: this gate comes from the saved weekly
+                        // pattern and can't be cleared until the server is back.
+                        Label("No connection. Following the saved schedule until \(gate.end.formatted(date: .omitted, time: .shortened)).",
+                              systemImage: "wifi.slash")
+                            .foregroundStyle(.secondary)
+                    }
                     if let bonus = model.kidState?.bonusMinutes, bonus > 0 {
                         Label("+\(bonus) bonus minutes for a great attitude!", systemImage: "star.fill")
                             .foregroundStyle(.yellow)
